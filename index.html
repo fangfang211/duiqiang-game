@@ -439,15 +439,29 @@ function spark(point) {
 let netSend = {}   // 各种 action
 
 async function startRoom(code) {
+  // 先用假 UI 表示"正在连接"，失败要能退回去
+  $('#roomCode').textContent = code
+  $('#waitHint').textContent = '正在连接…'
+  $('#btnStart').disabled = true
+
+  try {
+    room = joinRoom({
+      appId: 'duiqiang-game-v1',
+      relayConfig: { urls: RELAYS, redundancy: 4, warnOnRelayFailure: false },
+    }, code)
+    await room.ready
+  } catch (e) {
+    room = null
+    $('#panelStart').style.display = 'flex'
+    $('#panelRoom').style.display = 'none'
+    $('#btnStart').disabled = false
+    dlog('进入房间失败：' + (e.message || e))
+    alert('连接失败：' + (e.message || e) + '\n\n常见原因：当前浏览器不支持加密接口。请用电脑 Chrome / Edge，或手机用普通浏览器标签页（不要用 App 内置浏览器）。')
+    throw e
+  }
+
   $('#panelStart').style.display = 'none'
   $('#panelRoom').style.display = 'flex'
-  $('#roomCode').textContent = code
-
-  room = joinRoom({
-    appId: 'duiqiang-game-v1',
-    relayConfig: { urls: RELAYS, redundancy: 4, warnOnRelayFailure: false },
-  }, code)
-  await room.ready
   selfInfo = await room.getSelf()
   diag('我的 ID', selfInfo.userId.slice(0, 8), 'ok')
   dlog('已进入房间 ' + code)
@@ -773,7 +787,43 @@ function onResize() {
 }
 
 /* ============ 菜单与入口 ============ */
+function showBlocker(reason) {
+  const m = $('#menu')
+  m.innerHTML = `
+    <h1 style="color:#f85149">无法启动</h1>
+    <div class="card" style="max-width:520px">
+      <div style="color:#e6edf3;font-size:14px;line-height:1.8">
+        这个浏览环境不支持游戏必需的加密接口，所以连不上房间。
+      </div>
+      <div style="color:#8b949e;font-size:13px;line-height:1.8">
+        原因：${reason}
+      </div>
+      <div style="color:#8b949e;font-size:13px;line-height:1.8;padding-top:8px;border-top:1px solid #30363d">
+        <b style="color:#e6edf3">怎么解决：</b><br>
+        1. 用电脑上的 Chrome / Edge 打开（最推荐）<br>
+        2. 手机上用 Safari / Chrome 的<b>普通标签页</b>（不要用 App 内置浏览器、不要用无痕模式）<br>
+        3. 确认地址栏是 <b>https://</b> 开头
+      </div>
+      <div style="font:12px ui-monospace,monospace;color:#8b949e;background:#0d1117;border-radius:6px;padding:8px">
+        isSecureContext = ${window.isSecureContext}<br>
+        crypto.subtle = ${!!(window.crypto && window.crypto.subtle)}<br>
+        protocol = ${location.protocol}
+      </div>
+    </div>`
+}
+
 function boot() {
+  // 能力门禁：crypto.subtle 只在安全上下文（HTTPS / localhost）可用
+  // 缺失时 Trystero 无法生成身份，建房会抛 crypto.subtle.generateKey undefined
+  const secure = window.isSecureContext
+  const hasSubtle = !!(window.crypto && window.crypto.subtle && window.crypto.subtle.generateKey)
+  if (!secure || !hasSubtle) {
+    showBlocker(!secure
+      ? '当前页面不是「安全上下文」（URL 不是 https://）<br>用 HTTPS 地址打开，或改用普通浏览器'
+      : '当前浏览器没有开放加密接口 crypto.subtle<br>常见于 App 内置浏览器 / 无痕模式 / 老版本 WebView')
+    return
+  }
+
   initScene()
   collectWalls()
   bindInput()
