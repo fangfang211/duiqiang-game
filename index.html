@@ -1,0 +1,845 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>对枪 · 90 秒</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{width:100%;height:100%;overflow:hidden;background:#0d1117;color:#e6edf3;
+    font:14px/1.5 -apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
+    user-select:none;-webkit-user-select:none}
+  #c{display:block;width:100%;height:100%}
+  /* HUD */
+  #hud{position:fixed;inset:0;pointer-events:none}
+  .topbar{position:absolute;top:12px;left:50%;transform:translateX(-50%);
+    display:flex;gap:18px;align-items:center;background:rgba(13,17,23,.72);
+    border:1px solid #30363d;border-radius:8px;padding:8px 20px;font-size:15px}
+  .topbar b{font-size:20px;color:#58a6ff}
+  #timer{font:700 26px/1 ui-monospace,Consolas,monospace;color:#e6edf3;min-width:74px;text-align:center}
+  #timer.warn{color:#f85149}
+  .scoreline{color:#8b949e;font-size:13px}
+  /* 准星 */
+  #cross{position:absolute;top:50%;left:50%;width:22px;height:22px;margin:-11px 0 0 -11px}
+  #cross::before,#cross::after{content:"";position:absolute;background:#3fb950;opacity:.9}
+  #cross::before{left:50%;top:0;width:2px;height:8px;margin-left:-1px}
+  #cross::after{left:50%;bottom:0;width:2px;height:8px;margin-left:-1px}
+  .hdot{position:absolute;top:50%;left:0;width:8px;height:2px;margin-top:-1px;background:#3fb950}
+  .hdot2{position:absolute;top:50%;right:0;width:8px;height:2px;margin-top:-1px;background:#3fb950}
+  /* 左下：血/弹药 */
+  #vitals{position:absolute;left:18px;bottom:18px;background:rgba(13,17,23,.72);
+    border:1px solid #30363d;border-radius:8px;padding:10px 14px;min-width:150px}
+  #vitals .row{display:flex;justify-content:space-between;font-size:13px;margin:3px 0}
+  #hpbar{height:6px;background:#30363d;border-radius:3px;margin-top:6px;overflow:hidden}
+  #hpfill{height:100%;background:#3fb950;transition:width .15s}
+  /* 右上：网络与诊断 */
+  #net{position:absolute;right:14px;top:12px;background:rgba(13,17,23,.72);
+    border:1px solid #30363d;border-radius:8px;padding:9px 12px;font-size:12px;min-width:168px}
+  #net .k{color:#8b949e}
+  #net .v{color:#e6edf3}
+  .ok{color:#3fb950}.bad{color:#f85149}.warn{color:#d29922}
+  /* 记分板 */
+  #board{position:absolute;right:14px;top:118px;background:rgba(13,17,23,.72);
+    border:1px solid #30363d;border-radius:8px;padding:10px 12px;font-size:13px;min-width:200px}
+  #board table{width:100%;border-collapse:collapse}
+  #board td{padding:3px 6px}
+  #board tr.me td{color:#58a6ff}
+  #board .head{color:#8b949e;font-size:11px;border-bottom:1px solid #30363d}
+  /* 击杀提示 */
+  #feed{position:absolute;left:18px;top:70px;font-size:13px;line-height:1.7}
+  #feed div{background:rgba(13,17,23,.7);border-left:3px solid #3fb950;padding:3px 10px;margin-bottom:4px;
+    border-radius:3px;animation:fin .2s}
+  @keyframes fin{from{opacity:0;transform:translateX(-8px)}to{opacity:1;transform:none}}
+  /* 受击红闪 */
+  #hurt{position:absolute;inset:0;background:radial-gradient(circle,transparent 45%,rgba(248,81,73,.55) 100%);
+    opacity:0;transition:opacity .18s}
+  /* 死亡遮罩 */
+  #dead{position:absolute;inset:0;background:rgba(13,17,23,.82);display:none;
+    align-items:center;justify-content:center;flex-direction:column;gap:10px}
+  #dead h2{font-size:26px;color:#f85149;font-weight:700}
+  #dead .sub{color:#8b949e}
+  /* 大厅/开局面板 */
+  #menu{position:fixed;inset:0;background:#0d1117;display:flex;flex-direction:column;
+    align-items:center;justify-content:center;gap:14px;padding:24px;z-index:20}
+  #menu h1{font-size:22px;font-weight:700}
+  #menu .sub{color:#8b949e;font-size:13px;max-width:460px;text-align:center;line-height:1.7}
+  .card{background:#161b22;border:1px solid #30363d;border-radius:10px;padding:18px 22px;
+    display:flex;flex-direction:column;gap:12px;min-width:300px}
+  button{background:#58a6ff;color:#0d1117;border:0;border-radius:7px;padding:11px 18px;
+    font-size:15px;font-weight:700;cursor:pointer;font-family:inherit}
+  button:hover{filter:brightness(1.08)}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  button.ghost{background:transparent;color:#e6edf3;border:1px solid #30363d;font-weight:400}
+  input{background:#0d1117;border:1px solid #30363d;color:#e6edf3;border-radius:7px;
+    padding:11px 14px;font-size:16px;letter-spacing:3px;text-align:center;text-transform:uppercase;font-family:inherit}
+  .roomcode{font:700 34px/1 ui-monospace,Consolas,monospace;letter-spacing:8px;color:#58a6ff;text-align:center}
+  .hint{font-size:12px;color:#8b949e;text-align:center}
+  #diag{font-size:12px;color:#8b949e;background:#161b22;border:1px solid #30363d;border-radius:8px;
+    padding:10px 14px;min-width:300px;display:none}
+  #diag table{width:100%;border-collapse:collapse}
+  #diag td{padding:2px 4px}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="hud">
+  <div class="topbar">
+    <div><b id="kills">0</b> <span class="scoreline">击杀</span></div>
+    <div id="timer">90</div>
+    <div><b id="deaths">0</b> <span class="scoreline">死亡</span></div>
+  </div>
+  <div id="cross"><span class="hdot"></span><span class="hdot2"></span></div>
+  <div id="vitals">
+    <div class="row"><span>生命</span><span id="hpnum">100</span></div>
+    <div id="hpbar"><div id="hpfill" style="width:100%"></div></div>
+    <div class="row" style="margin-top:8px"><span>弹药</span><span id="ammo">30 / ∞</span></div>
+  </div>
+  <div id="net">
+    <div class="row" style="display:flex;justify-content:space-between;gap:10px">
+      <span class="k">在线</span><span class="v" id="netPeers">0</span>
+    </div>
+    <div class="row" style="display:flex;justify-content:space-between;gap:10px">
+      <span class="k">延迟</span><span class="v" id="netRtt">—</span>
+    </div>
+    <div class="row" style="display:flex;justify-content:space-between;gap:10px">
+      <span class="k">链路</span><span class="v" id="netWay">—</span>
+    </div>
+    <div class="row" style="display:flex;justify-content:space-between;gap:10px">
+      <span class="k">IPv6</span><span class="v" id="netV6">—</span>
+    </div>
+  </div>
+  <div id="board">
+    <table><tbody id="boardBody">
+      <tr class="head"><td>玩家</td><td>杀</td><td>死</td><td>延迟</td></tr>
+    </tbody></table>
+  </div>
+  <div id="feed"></div>
+  <div id="hurt"></div>
+  <div id="dead"><h2>已阵亡</h2><div class="sub" id="respawnTip">3 秒后重生…</div></div>
+</div>
+
+<div id="menu">
+  <h1>对枪 · 90 秒</h1>
+  <div class="sub">90 秒一局，结束时击杀数最高者胜。没有房主，所有人平等直连；谁退出都不会让房间散掉。</div>
+  <div class="card" id="panelStart">
+    <button id="btnCreate">建房间</button>
+    <input id="codeInput" placeholder="房间码" maxlength="6" autocomplete="off">
+    <button id="btnJoin" class="ghost">加入</button>
+  </div>
+  <div class="card" id="panelRoom" style="display:none">
+    <div style="font-size:13px;color:#8b949e;text-align:center">把这个码发给朋友，他们输进去就能玩</div>
+    <div class="roomcode" id="roomCode">----</div>
+    <button id="btnStart">开始对枪</button>
+    <div class="hint" id="waitHint">等待其他人加入…</div>
+  </div>
+  <button id="btnDiag" class="ghost" style="font-size:13px;padding:8px 14px">查看网络诊断</button>
+  <div id="diag">
+    <table><tbody id="diagBody"></tbody></table>
+    <div style="margin-top:8px;color:#8b949e" id="diagLog"></div>
+  </div>
+</div>
+
+<script type="module">
+import { joinRoom, defaultRelayUrls } from './trystero.min.js'
+import * as THREE from './three.module.min.js'
+
+/* ============ 常量 ============ */
+const RELAYS = [
+  'wss://relay.notoshi.win', 'wss://nostr.azzamo.net', 'wss://relay.guggero.org',
+  'wss://nostrelay.circum.space', 'wss://nostr.data.haus', 'wss://relay.angor.io',
+  'wss://yabu.me', 'wss://nostr.sathoarder.com', 'wss://relay.nostrhub.fr',
+  'wss://bucket.coracle.social', 'wss://relay.ditto.pub', 'wss://relay.mostro.network',
+  'wss://relay.minibolt.info', 'wss://relay.nostr.net', 'wss://relay.fundstr.me'
+]
+const ARENA = { w: 70, d: 45 }          // 米
+const ROUND_MS = 90_000
+const RESPAWN_MS = 3000
+const WALK = 6.2                        // m/s
+const SPRINT = 9.0
+const PLAYER_R = 0.4
+const PLAYER_H = 1.7
+const EYE_H = 1.55
+const FIRE_MS = 110                     // 射速
+const MAG = 30
+const DMG_BODY = 26                     // 4 发致死（100hp）
+const DMG_HEAD = 60
+const NET_HZ = 15                       // 位置广播频率
+const INTERP_MS = 100
+
+/* ============ 状态 ============ */
+let renderer, scene, camera, clock
+let room = null, selfInfo = null
+const players = new Map()    // peerId -> {mesh, pos, yaw, hp, alive, kills, deaths, lastT, targetPos, rtt}
+let me = null                // 自己
+let running = false, roundEndsAt = 0, roundActive = false
+let lastFire = 0, keys = {}, yaw = 0, pitch = 0, locked = false
+let netState = { peers: 0, rtt: null, way: '—', v6: '—' }
+const diagRows = []
+let diagLogLines = []
+
+/* ============ 工具 ============ */
+const $ = s => document.querySelector(s)
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v
+const now = () => performance.now()
+
+function diag(k, v, cls) {
+  const i = diagRows.findIndex(r => r[0] === k)
+  if (i >= 0) diagRows[i] = [k, v, cls]; else diagRows.push([k, v, cls])
+  $('#diagBody').innerHTML = diagRows.map(([a, b, c]) =>
+    `<tr><td style="color:#8b949e;width:44%">${a}</td><td class="${c || ''}">${b}</td></tr>`).join('')
+}
+function dlog(m) {
+  diagLogLines.push(`[${new Date().toLocaleTimeString('zh-CN', { hour12: false })}] ${m}`)
+  if (diagLogLines.length > 60) diagLogLines.shift()
+  $('#diagLog').textContent = diagLogLines.slice(-8).join('\n')
+}
+function feed(html) {
+  const d = document.createElement('div')
+  d.innerHTML = html
+  $('#feed').appendChild(d)
+  setTimeout(() => d.remove(), 3200)
+}
+
+/* ============ 3D 场景 ============ */
+function initScene() {
+  renderer = new THREE.WebGLRenderer({ canvas: $('#c'), antialias: false, powerPreference: 'high-performance' })
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
+  renderer.setSize(innerWidth, innerHeight)
+  renderer.shadowMap.enabled = false
+
+  scene = new THREE.Scene()
+  scene.background = new THREE.Color(0x0d1117)
+  scene.fog = new THREE.Fog(0x0d1117, 30, 85)
+
+  camera = new THREE.PerspectiveCamera(75, innerWidth / innerHeight, 0.05, 300)
+  camera.rotation.order = 'YXZ'
+
+  // 光照：便宜的一盏方向光 + 环境光
+  scene.add(new THREE.HemisphereLight(0x88aaff, 0x223344, 1.1))
+  const dir = new THREE.DirectionalLight(0xffffff, 0.7)
+  dir.position.set(20, 40, 15)
+  scene.add(dir)
+
+  buildArena()
+  clock = new THREE.Clock()
+  addEventListener('resize', onResize)
+}
+
+function buildArena() {
+  // 地面
+  const floorGeo = new THREE.PlaneGeometry(ARENA.w, ARENA.d, 1, 1)
+  const floor = new THREE.Mesh(floorGeo, new THREE.MeshLambertMaterial({ color: 0x1a212b }))
+  floor.rotation.x = -Math.PI / 2
+  scene.add(floor)
+
+  // 网格线（帮助判断距离）—— 用细长盒子拼，避免纹理
+  const lineMat = new THREE.MeshBasicMaterial({ color: 0x2a3441 })
+  for (let x = -ARENA.w / 2; x <= ARENA.w / 2; x += 5) {
+    const g = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.02, ARENA.d), lineMat)
+    g.position.set(x, 0.011, 0)
+    scene.add(g)
+  }
+  for (let z = -ARENA.d / 2; z <= ARENA.d / 2; z += 5) {
+    const g = new THREE.Mesh(new THREE.BoxGeometry(ARENA.w, 0.02, 0.06), lineMat)
+    g.position.set(0, 0.011, z)
+    scene.add(g)
+  }
+
+  // 外墙（低矮，能看见外面但走不出去）
+  const wallMat = new THREE.MeshLambertMaterial({ color: 0x2d3748 })
+  const walls = [
+    [ARENA.w + 1, 3, 1, 0, 1.5, -ARENA.d / 2 - .5],
+    [ARENA.w + 1, 3, 1, 0, 1.5, ARENA.d / 2 + .5],
+    [1, 3, ARENA.d + 1, -ARENA.w / 2 - .5, 1.5, 0],
+    [1, 3, ARENA.d + 1, ARENA.w / 2 + .5, 1.5, 0],
+  ]
+  for (const [w, h, d, x, y, z] of walls) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), wallMat)
+    m.position.set(x, y, z); scene.add(m)
+  }
+
+  // 掩体：12-16 个盒子，对称分布
+  const coverMat = new THREE.MeshLambertMaterial({ color: 0x39424e })
+  const covers = [
+    [6, 2.2, 2, -20, 1.1, -10], [6, 2.2, 2, 20, 1.1, 10],
+    [2, 3, 8, -25, 1.5, 8], [2, 3, 8, 25, 1.5, -8],
+    [4, 1.6, 4, -12, .8, 14], [4, 1.6, 4, 12, .8, -14],
+    [3, 2.6, 3, 0, 1.3, -16], [3, 2.6, 3, 0, 1.3, 16],
+    [8, 1.4, 1.4, -8, .7, 0], [8, 1.4, 1.4, 8, .7, 0],
+    [1.4, 1.4, 8, 0, .7, -6], [1.4, 1.4, 8, 0, .7, 6],
+    [2.4, 2.4, 2.4, -30, 1.2, -18], [2.4, 2.4, 2.4, 30, 1.2, 18],
+    [5, 2, 1.2, -16, 1, -20], [5, 2, 1.2, 16, 1, 20],
+  ]
+  for (const [w, h, d, x, y, z] of covers) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), coverMat)
+    m.position.set(x, y, z); scene.add(m)
+    // 存下来做碰撞
+    colliders.push({ x, y, z, w, h, d })
+  }
+}
+const colliders = []
+
+/* ============ 玩家 ============ */
+function makeAvatar(color) {
+  const g = new THREE.Group()
+  // 身体
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.62, 1.1, 0.4),
+    new THREE.MeshLambertMaterial({ color }))
+  body.position.y = 0.95
+  g.add(body)
+  // 头
+  const head = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.36, 0.36),
+    new THREE.MeshLambertMaterial({ color }))
+  head.position.y = 1.68
+  g.add(head)
+  // 枪（指向 +Z）
+  const gun = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.12, 0.55),
+    new THREE.MeshBasicMaterial({ color: 0x8b949e }))
+  gun.position.set(0.28, 1.15, 0.36)
+  g.add(gun)
+  return g
+}
+
+/* ============ 输入 ============ */
+function bindInput() {
+  addEventListener('keydown', e => {
+    keys[e.code] = true
+    if (e.code === 'Escape') doUnlock()
+  })
+  addEventListener('keyup', e => { keys[e.code] = false })
+  addEventListener('mousemove', e => {
+    if (!locked) return
+    yaw -= e.movementX * 0.0022
+    pitch -= e.movementY * 0.0022
+    pitch = clamp(pitch, -Math.PI / 2 + .05, Math.PI / 2 - .05)
+  })
+  addEventListener('mousedown', e => {
+    if (e.button === 0 && locked) tryFire()
+  })
+  $('#c').addEventListener('click', () => { if (running && !locked) doLock() })
+  document.addEventListener('pointerlockchange', () => {
+    locked = document.pointerLockElement === $('#c')
+    if (!locked && running) $('#dead').style.display = 'none'
+  })
+}
+
+function doLock() {
+  const el = $('#c')
+  el.requestPointerLock?.()
+}
+function doUnlock() {
+  // 关键：主动解锁，不依赖用户按 Esc（Esc 有 1.25 秒冷却）
+  if (document.pointerLockElement) document.exitPointerLock?.()
+}
+
+/* ============ 移动与碰撞 ============ */
+function movePlayer(dt) {
+  if (!me || !me.alive) return
+  let mx = 0, mz = 0
+  if (keys.KeyW) mz -= 1
+  if (keys.KeyS) mz += 1
+  if (keys.KeyA) mx -= 1
+  if (keys.KeyD) mx += 1
+  if (mx || mz) {
+    const len = Math.hypot(mx, mz)
+    mx /= len; mz /= len
+    const spd = (keys.ShiftLeft || keys.ShiftRight) ? SPRINT : WALK
+    const sin = Math.sin(yaw), cos = Math.cos(yaw)
+    // 相机朝向：yaw 旋转后，前方向量 = (-sin, -cos)
+    const dx = (mx * cos - mz * sin) * spd * dt
+    const dz = (mx * sin + mz * cos) * spd * dt
+    me.pos.x += dx
+    me.pos.z += dz
+  }
+  // 边界
+  me.pos.x = clamp(me.pos.x, -ARENA.w / 2 + PLAYER_R, ARENA.w / 2 - PLAYER_R)
+  me.pos.z = clamp(me.pos.z, -ARENA.d / 2 + PLAYER_R, ARENA.d / 2 - PLAYER_R)
+  // 与掩体碰撞（圆 vs 轴对齐盒，2D 简化）
+  for (const c of colliders) {
+    const hw = c.w / 2 + PLAYER_R, hd = c.d / 2 + PLAYER_R
+    const dx = me.pos.x - c.x, dz = me.pos.z - c.z
+    if (Math.abs(dx) < hw && Math.abs(dz) < hd) {
+      // 推出最近的一面
+      const px = hw - Math.abs(dx), pz = hd - Math.abs(dz)
+      if (px < pz) me.pos.x += Math.sign(dx || 1) * px
+      else me.pos.z += Math.sign(dz || 1) * pz
+    }
+  }
+}
+
+/* ============ 射击 ============ */
+function tryFire() {
+  if (!roundActive || !me.alive) return
+  const t = now()
+  if (t - lastFire < FIRE_MS) return
+  if (me.ammo <= 0) {
+    if (t - lastFire > 900) { feed('<span style="color:#d29922">弹药耗尽</span>'); }
+    lastFire = t
+    return
+  }
+  lastFire = t
+  me.ammo--
+  $('#ammo').textContent = me.ammo + ' / ∞'
+
+  // 射线：从眼睛沿视线方向
+  const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion)
+  const origin = camera.position.clone()
+  const raycaster = new THREE.Raycaster(origin, dir, 0, 120)
+  // 收集所有可见玩家 mesh
+  const targets = []
+  for (const [pid, p] of players) {
+    if (!p.alive) continue
+    targets.push(...p.mesh.children)
+  }
+  const hits = raycaster.intersectObjects(targets, false)
+  const wallHits = raycaster.intersectObjects(wallMeshes, false)
+
+  // 最近的命中
+  const firstHit = hits.length ? hits[0] : null
+  if (firstHit && (!wallHits.length || firstHit.distance < wallHits[0].distance)) {
+    // 找这个 mesh 属于哪个 peer
+    let victimPid = null
+    for (const [pid, p] of players) {
+      if (p.mesh.children.includes(firstHit.object)) { victimPid = pid; break }
+    }
+    if (victimPid) {
+      const isHead = firstHit.object === players.get(victimPid).mesh.children[2] ||
+                     firstHit.point.y > 1.5
+      hitRemote(victimPid, isHead ? DMG_HEAD : DMG_BODY)
+      return
+    }
+  }
+  // 打空：墙上有弹痕（用短命的小方块表示）
+  if (wallHits.length && wallHits[0].distance < 80) {
+    spark(wallHits[0].point)
+  }
+}
+
+const wallMeshes = []
+function collectWalls() {
+  wallMeshes.length = 0
+  scene.children.forEach(o => {
+    if (o.isMesh && o.geometry?.type === 'BoxGeometry') {
+      // 掩体和外墙都算遮挡
+      wallMeshes.push(o)
+    }
+  })
+}
+
+function spark(point) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.06, 0.06),
+    new THREE.MeshBasicMaterial({ color: 0xd29922 }))
+  m.position.copy(point)
+  scene.add(m)
+  setTimeout(() => { scene.remove(m); m.geometry.dispose(); m.material.dispose() }, 900)
+}
+
+/* ============ P2P ============ */
+let netSend = {}   // 各种 action
+
+async function startRoom(code) {
+  $('#panelStart').style.display = 'none'
+  $('#panelRoom').style.display = 'flex'
+  $('#roomCode').textContent = code
+
+  room = joinRoom({
+    appId: 'duiqiang-game-v1',
+    relayConfig: { urls: RELAYS, redundancy: 4, warnOnRelayFailure: false },
+  }, code)
+  await room.ready
+  selfInfo = await room.getSelf()
+  diag('我的 ID', selfInfo.userId.slice(0, 8), 'ok')
+  dlog('已进入房间 ' + code)
+
+  // 动作通道
+  const posAct = room.makeAction('pos')     // 位置广播
+  const hitAct = room.makeAction('hit')     // 命中上报
+  const startAct = room.makeAction('start') // 开局广播
+  netSend.pos = posAct.send
+  netSend.hit = hitAct.send
+  netSend.start = startAct.send
+
+  posAct.onMessage((data, { peerId }) => {
+    const p = players.get(peerId)
+    if (!p) return
+    p.targetPos = data.p; p.targetYaw = data.y
+    p.lastT = now()
+    if (typeof data.hp === 'number') p.hp = data.hp
+    if (typeof data.a === 'boolean') p.alive = data.a
+  })
+
+  hitAct.onMessage((data, { peerId }) => {
+    if (data.v === selfInfo.peerId || data.v === selfInfo.userId) {
+      // 我被打中
+      me.hp -= data.d
+      updateHp()
+      $('#hurt').style.opacity = '1'
+      setTimeout(() => $('#hurt').style.opacity = '0', 220)
+      if (me.hp <= 0) die(peerId)
+    }
+  })
+
+  startAct.onMessage((data, { peerId }) => {
+    if (!roundActive) beginRound(data.dur || ROUND_MS)
+  })
+
+  room.onPeerJoin(({ peerId, userId }) => {
+    addRemote(peerId, userId)
+    dlog('有人加入 ' + String(userId).slice(0, 6))
+  }, { replay: true })
+  room.onPeerLeave(({ peerId }) => {
+    removeRemote(peerId)
+    dlog('有人离开')
+  })
+  room.onError(err => {
+    if (err.code === 'peer-connect-failed') {
+      dlog('⚠️ 和某人连不上（对方网络打洞失败）')
+      diag('连接异常', '有 1 人连不上（对方严格 NAT）', 'bad')
+    } else dlog('错误 ' + err.code)
+  })
+
+  // 兜底：进房时已经在房间里的人，主动登记一次
+  setTimeout(() => {
+    try {
+      const peers = room.getPeers() || {}
+      for (const pid of Object.keys(peers)) {
+        if (!players.has(pid)) addRemote(pid, peers[pid].userId)
+      }
+      if (Object.keys(peers).length) dlog('进房时已有 ' + Object.keys(peers).length + ' 人')
+    } catch {}
+  }, 1500)
+
+  setInterval(netTick, 1000 / NET_HZ)
+  setInterval(netInfo, 2000)
+  setInterval(renderBoard, 500)
+
+  $('#btnStart').disabled = false
+  $('#btnStart').onclick = () => {
+    beginRound(ROUND_MS)
+    netSend.start({ dur: ROUND_MS }).catch(() => {})
+  }
+  updateWaitHint()
+}
+
+function addRemote(peerId, userId) {
+  if (players.has(peerId)) return
+  const color = 0x58a6ff + ((players.size * 997) % 0x0f0f0f)
+  const mesh = makeAvatar(0x5b7c9e)
+  mesh.position.set((Math.random() - .5) * 30, 0, (Math.random() - .5) * 20)
+  scene.add(mesh)
+  players.set(peerId, {
+    mesh, pos: mesh.position.clone(), targetPos: mesh.position.clone(),
+    targetYaw: 0, hp: 100, alive: true, kills: 0, deaths: 0, lastT: now(), rtt: null,
+    userId,
+  })
+  updateWaitHint()
+}
+
+function removeRemote(peerId) {
+  const p = players.get(peerId)
+  if (!p) return
+  scene.remove(p.mesh)
+  p.mesh.traverse(o => { o.geometry?.dispose(); o.material?.dispose?.() })
+  players.delete(peerId)
+  updateWaitHint()
+}
+
+function updateWaitHint() {
+  const n = players.size
+  $('#waitHint').textContent = n ? `房间里还有 ${n} 人（可以开始）` : '等待其他人加入…'
+  $('#btnStart').disabled = false
+}
+
+function netTick() {
+  if (!room || !running) return
+  // 广播自己
+  if (netSend.pos && me) {
+    netSend.pos({
+      p: [me.pos.x, me.pos.z], y: yaw,
+      hp: me.hp, a: me.alive,
+    }).catch(() => {})
+  }
+}
+
+async function netInfo() {
+  if (!room) return
+  let peers
+  try { peers = room.getPeers() } catch { return }
+  const list = Object.keys(peers || {})
+  netState.peers = list.length
+  $('#netPeers').textContent = list.length
+
+  let direct = 0, relay = 0
+  for (const pid of list) {
+    const info = peers[pid]
+    if (info.hops === 1 && info.direct) direct++
+    else if (info.hops > 1) relay++
+  }
+  netState.way = list.length === 0 ? '—' : (relay ? `${relay} 中转` : '全部直连')
+  $('#netWay').textContent = netState.way
+
+  const rtts = []
+  for (const pid of list) {
+    try {
+      const r = await Promise.race([room.ping(pid),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('t')), 2500))])
+      rtts.push(r)
+      const p = players.get(pid); if (p) p.rtt = Math.round(r)
+    } catch {}
+  }
+  if (rtts.length) {
+    const avg = Math.round(rtts.reduce((a, b) => a + b, 0) / rtts.length)
+    netState.rtt = avg
+    $('#netRtt').textContent = avg + ' ms'
+    $('#netRtt').className = 'v ' + (avg > 150 ? 'bad' : avg > 80 ? 'warn' : 'ok')
+  }
+  diag('房间里其他人', list.length + ' 人')
+  diag('平均延迟', netState.rtt != null ? netState.rtt + ' ms' : '—')
+  diag('链路方式', netState.way)
+  diag('我的血量', String(me?.hp ?? '—'))
+}
+
+/* ============ 命中 / 死亡 / 计分 ============ */
+function hitRemote(victimPid, dmg) {
+  const p = players.get(victimPid)
+  if (!p) return
+  p.hp -= dmg
+  if (p.hp <= 0) {
+    p.alive = false
+    p.hp = 100
+    p.deaths++
+    me.kills++
+    me.hp = Math.min(100, me.hp + 0) // 不做回血
+    updateHud()
+    feed(`你 击杀了 <b>${String(p.userId).slice(0, 6)}</b>`)
+    // 广播命中
+    netSend.hit?.({ v: p.userId, d: dmg + 100 }).catch(() => {})
+    // 延迟后让对方重生（本地先标记）
+    setTimeout(() => {
+      const q = players.get(victimPid)
+      if (q) { q.alive = true; q.hp = 100 }
+    }, RESPAWN_MS)
+  } else {
+    netSend.hit?.({ v: p.userId, d: dmg }).catch(() => {})
+    feed(`命中 <span style="color:#d29922">${dmg}</span>`)
+  }
+}
+
+function die(killerPeerId) {
+  me.alive = false
+  me.hp = 0
+  me.deaths++
+  me.ammo = MAG
+  $('#hpfill').style.width = '0%'
+  $('#hpnum').textContent = '0'
+  $('#ammo').textContent = MAG + ' / ∞'
+  doUnlock()
+  $('#dead').style.display = 'flex'
+  let left = RESPAWN_MS / 1000
+  $('#respawnTip').textContent = `${left} 秒后重生…`
+  const iv = setInterval(() => {
+    left--; $('#respawnTip').textContent = `${left} 秒后重生…`
+    if (left <= 0) { clearInterval(iv); respawn() }
+  }, 1000)
+  updateHud()
+  renderBoard()
+}
+
+function respawn() {
+  me.alive = true
+  me.hp = 100
+  me.ammo = MAG
+  // 出生点：随机，尽量远离最近的敌人
+  let best = null, bestD = -1
+  for (let i = 0; i < 8; i++) {
+    const cand = {
+      x: (Math.random() - .5) * (ARENA.w - 12),
+      z: (Math.random() - .5) * (ARENA.d - 12),
+    }
+    let minD = 1e9
+    for (const p of players.values()) if (p.alive) {
+      minD = Math.min(minD, Math.hypot(p.mesh.position.x - cand.x, p.mesh.position.z - cand.z))
+    }
+    if (minD > bestD) { bestD = minD; best = cand }
+  }
+  me.pos.set(best.x, 0, best.z)
+  $('#dead').style.display = 'none'
+  updateHp(); updateHud(); doLock()
+}
+
+function updateHp() {
+  $('#hpfill').style.width = clamp(me.hp, 0, 100) + '%'
+  $('#hpfill').style.background = me.hp > 60 ? '#3fb950' : me.hp > 30 ? '#d29922' : '#f85149'
+  $('#hpnum').textContent = Math.round(me.hp)
+}
+function updateHud() {
+  $('#kills').textContent = me.kills
+  $('#deaths').textContent = me.deaths
+}
+
+/* 记分板：我自己 + 所有远端 */
+function renderBoard() {
+  if (!me) return
+  const rows = [
+    { name: '你', kills: me.kills, deaths: me.deaths, rtt: netState.rtt, isMe: true },
+    ...[...players.values()].map(p => ({
+      name: String(p.userId || '').slice(0, 6),
+      kills: p.kills, deaths: p.deaths, rtt: p.rtt, isMe: false,
+    })),
+  ].sort((a, b) => b.kills - a.kills)
+
+  $('#boardBody').innerHTML =
+    '<tr class="head"><td>玩家</td><td>杀</td><td>死</td><td>延迟</td></tr>' +
+    rows.map(r =>
+      `<tr class="${r.isMe ? 'me' : ''}">
+        <td>${r.name}</td><td><b>${r.kills}</b></td><td>${r.deaths}</td>
+        <td>${r.rtt != null ? r.rtt + 'ms' : '—'}</td>
+      </tr>`).join('')
+}
+
+/* ============ 局 ============ */
+function beginRound(dur) {
+  if (roundActive) return
+  roundActive = true
+  running = true
+  roundEndsAt = now() + dur
+  me.kills = 0; me.deaths = 0; me.hp = 100; me.alive = true; me.ammo = MAG
+  updateHud(); updateHp()
+  $('#menu').style.display = 'none'
+  $('#dead').style.display = 'none'
+  for (const p of players.values()) { p.alive = true; p.hp = 100 }
+  dlog('开局，' + Math.round(dur / 1000) + ' 秒')
+  doLock()
+  loop()
+}
+
+function endRound() {
+  roundActive = false
+  running = false
+  doUnlock()
+  const board = [...players.values()].sort((a, b) => b.kills - a.kills)
+  const myK = me.kills
+  const rank = board.filter(p => p.kills > myK).length + 1
+  $('#menu').style.display = 'flex'
+  $('#panelStart').style.display = 'none'
+  $('#panelRoom').style.display = 'flex'
+  $('#btnStart').textContent = '再来一局'
+  $('#waitHint').innerHTML = `本局结束：你 <b style="color:#58a6ff">${myK}</b> 杀，第 ${rank} 名<br>` +
+    board.slice(0, 4).map(p => `${String(p.userId).slice(0, 6)}: ${p.kills} 杀`).join('　')
+  dlog('本局结束，我 ' + myK + ' 杀')
+}
+
+/* ============ 主循环 ============ */
+let lastFrame = 0
+function loop() {
+  if (!running) return
+  requestAnimationFrame(loop)
+  const dt = Math.min(clock.getDelta(), 0.05)
+  const t = now()
+
+  // 倒计时
+  const left = Math.max(0, roundEndsAt - t)
+  $('#timer').textContent = Math.ceil(left / 1000)
+  $('#timer').className = left < 10000 ? 'warn' : ''
+  if (left <= 0) { endRound(); return }
+
+  // 移动
+  movePlayer(dt)
+
+  // 自己位置 → 相机
+  if (!locked && running) { /* 未锁定时也能转视角？不，保持 */ }
+  camera.position.set(me.pos.x, EYE_H, me.pos.z)
+  camera.rotation.set(pitch, yaw, 0, 'YXZ')
+
+  // 远端插值
+  for (const p of players.values()) {
+    if (p.targetPos) {
+      const a = clamp(dt * 1000 / INTERP_MS, 0, 1)
+      p.mesh.position.x += (p.targetPos[0] - p.mesh.position.x) * a
+      p.mesh.position.z += (p.targetPos[1] - p.mesh.position.z) * a
+    }
+    p.mesh.rotation.y = p.targetYaw ?? 0
+    p.mesh.visible = p.alive
+  }
+
+  renderer.render(scene, camera)
+}
+
+function onResize() {
+  camera.aspect = innerWidth / innerHeight
+  camera.updateProjectionMatrix()
+  renderer.setSize(innerWidth, innerHeight)
+}
+
+/* ============ 菜单与入口 ============ */
+function boot() {
+  initScene()
+  collectWalls()
+  bindInput()
+
+  // 自己
+  me = { pos: new THREE.Vector3(0, 0, 0), hp: 100, alive: true, kills: 0, deaths: 0, ammo: MAG }
+
+  $('#btnCreate').onclick = () => {
+    if (room) return
+    startRoom(Math.random().toString(36).slice(2, 6).toUpperCase()).catch(e => dlog('建房失败 ' + e.message))
+  }
+  $('#btnJoin').onclick = () => {
+    if (room) return
+    const c = ($('#codeInput').value || '').trim().toUpperCase()
+    if (c.length < 3) return alert('请输入房间码')
+    startRoom(c).catch(e => dlog('加入失败 ' + e.message))
+  }
+  $('#btnDiag').onclick = () => {
+    const d = $('#diag')
+    d.style.display = d.style.display === 'block' ? 'none' : 'block'
+    if (d.style.display === 'block') runDiag()
+  }
+
+  runDiag()
+}
+
+async function runDiag() {
+  diag('WebRTC', window.RTCPeerConnection ? '✅ 可用' : '❌ 不支持', window.RTCPeerConnection ? 'ok' : 'bad')
+  // IPv6
+  try {
+    const ctl = new AbortController(); setTimeout(() => ctl.abort(), 5000)
+    const r = await fetch('https://api64.ipify.org?format=json', { signal: ctl.signal, cache: 'no-store' }).then(x => x.json())
+    const v6 = r.ip?.includes(':')
+    diag('IPv6', v6 ? '✅ 有' : '⚠️ 只有 IPv4', v6 ? 'ok' : 'warn')
+    $('#netV6').textContent = v6 ? '有' : '无'
+    $('#netV6').className = 'v ' + (v6 ? 'ok' : 'warn')
+  } catch {
+    diag('IPv6', '⚠️ 探测不通', 'warn')
+    $('#netV6').textContent = '?'
+  }
+  // 信令
+  let ok = 0
+  for (const u of RELAYS.slice(0, 8)) {
+    const good = await new Promise(res => {
+      let ws; try { ws = new WebSocket(u) } catch { return res(false) }
+      const to = setTimeout(() => { try { ws.close() } catch {}; res(false) }, 5000)
+      ws.onopen = () => { clearTimeout(to); try { ws.close() } catch {}; res(true) }
+      ws.onerror = () => { clearTimeout(to); res(false) }
+    })
+    if (good) ok++
+  }
+  diag('信令站', `${ok}/8 可达`, ok >= 4 ? 'ok' : 'bad')
+}
+
+boot()
+
+// 调试出口：仅用于自动化测试，正常玩不受影响
+window.__game = {
+  get me() { return me },
+  get players() { return players },
+  get room() { return room },
+  get roundActive() { return roundActive },
+  hitRemote, beginRound, endRound, tryFire,
+  teleport(x, z) { if (me) me.pos.set(x, 0, z) },
+  setLook(y, p) { yaw = y; pitch = p },
+}
+</script>
+</body>
+</html>
