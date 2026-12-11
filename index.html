@@ -145,12 +145,16 @@ import { joinRoom, defaultRelayUrls } from './trystero.min.js'
 import * as THREE from './three.module.min.js'
 
 /* ============ 常量 ============ */
+// 2026-12-11 直连实测：只保留速度快且稳定的 6 个。
+// 原先 15 个里有一个超时要等 10 秒，会把建房拖到 10 秒以上（因为传 urls 时 redundancy 被忽略）。
+// 现在的取舍：宁可站点少，也不让任何一个慢站拖住开局。
 const RELAYS = [
-  'wss://relay.notoshi.win', 'wss://nostr.azzamo.net', 'wss://relay.guggero.org',
-  'wss://nostrelay.circum.space', 'wss://nostr.data.haus', 'wss://relay.angor.io',
-  'wss://yabu.me', 'wss://nostr.sathoarder.com', 'wss://relay.nostrhub.fr',
-  'wss://bucket.coracle.social', 'wss://relay.ditto.pub', 'wss://relay.mostro.network',
-  'wss://relay.minibolt.info', 'wss://relay.nostr.net', 'wss://relay.fundstr.me'
+  'wss://relay.fundstr.me',          // 830ms
+  'wss://relay.nostrhub.fr',         // 791ms
+  'wss://nostrelay.circum.space',    // 920ms
+  'wss://relay.angor.io',            // 950ms
+  'wss://nostr.data.haus',           // 1373ms
+  'wss://relay.nostr.net',           // 1587ms
 ]
 const ARENA = { w: 70, d: 45 }          // 米
 const ROUND_MS = 90_000
@@ -645,12 +649,14 @@ async function netInfo() {
 function hitRemote(victimPid, dmg, isHead, dist) {
   const p = players.get(victimPid)
   if (!p || !p.alive) return
+  // 兜底：调用方没给距离时按最近距离算，避免出现 NaN
+  const d = Number.isFinite(dist) ? dist : 0
 
   // 本地先扣血（远端会通过 pos 广播回报自己的真实血量来校正）
   p.hp -= dmg
 
   // 通知对方：只报实际伤害，不夹带任何"强制致死"的私货
-  netSend.hit?.({ v: p.userId, d: dmg, h: isHead ? 1 : 0, m: Math.round(dist) }).catch(() => {})
+  netSend.hit?.({ v: p.userId, d: dmg, h: isHead ? 1 : 0, m: Math.round(d) }).catch(() => {})
 
   const tag = isHead ? '<span class="ok">爆头</span>' : '命中'
   if (p.hp <= 0) {
@@ -660,14 +666,14 @@ function hitRemote(victimPid, dmg, isHead, dist) {
     me.kills++
     updateHud()
     renderBoard()
-    feed(`${tag} <b>${Math.round(dist)}m</b> · 你击杀了 <b>${String(p.userId).slice(0, 6)}</b>`)
+    feed(`${tag} <b>${Math.round(d)}m</b> · 你击杀了 <b>${String(p.userId).slice(0, 6)}</b>`)
     // 对方会在 3 秒后自行重生并广播；这里只做本地兜底标记
     setTimeout(() => {
       const q = players.get(victimPid)
       if (q && !q.alive) { q.alive = true; q.hp = HP_MAX }
     }, RESPAWN_MS)
   } else {
-    feed(`${tag} <span class="warn">-${Math.round(dmg)}</span> <span style="color:#8b949e">${Math.round(dist)}m</span>`)
+    feed(`${tag} <span class="warn">-${Math.round(dmg)}</span> <span style="color:#8b949e">${Math.round(d)}m</span>`)
   }
 }
 
