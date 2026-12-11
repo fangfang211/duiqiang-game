@@ -587,8 +587,11 @@ function addRemote(peerId, userId) {
   mesh.position.set((Math.random() - .5) * 30, 0, (Math.random() - .5) * 20)
   scene.add(mesh)
   players.set(peerId, {
-    mesh, pos: mesh.position.clone(), targetPos: mesh.position.clone(),
-    targetYaw: 0, hp: 100, alive: true, kills: 0, deaths: 0, lastT: now(), rtt: null,
+    mesh,
+    pos: [mesh.position.x, mesh.position.z],
+    // 关键：必须是数组 [x, z]，与 pos 广播的数据格式一致
+    targetPos: [mesh.position.x, mesh.position.z],
+    targetYaw: 0, hp: HP_MAX, alive: true, kills: 0, deaths: 0, lastT: now(), rtt: null,
     userId,
   })
   updateWaitHint()
@@ -768,12 +771,39 @@ function beginRound(dur) {
   roundActive = true
   running = true
   roundEndsAt = now() + dur
-  me.kills = 0; me.deaths = 0; me.hp = 100; me.alive = true; me.ammo = WEAPON.mag
+  me.kills = 0; me.deaths = 0; me.hp = HP_MAX; me.alive = true; me.ammo = WEAPON.mag
   updateHud(); updateHp()
   $('#menu').style.display = 'none'
   $('#dead').style.display = 'none'
-  for (const p of players.values()) { p.alive = true; p.hp = 100 }
-  dlog('开局，' + Math.round(dur / 1000) + ' 秒')
+
+  // 开局分散站位：按「自己 + 所有对端」的 userId 排序分配槽位。
+  // 关键：每个人用同一份 userId 列表排序，所以算出的顺序一致，不会两人抢同一个位置。
+  const selfUid = selfInfo ? selfInfo.userId : 'self'
+  const allIds = [selfUid, ...[...players.values()].map(p => p.userId || '')].sort()
+  const total = allIds.length
+  const slotFor = uid => {
+    const i = allIds.indexOf(uid)
+    const t = total === 1 ? 0.5 : i / (total - 1)
+    const x = -ARENA.w * 0.36 + ARENA.w * 0.72 * t
+    const z = (i % 2 === 0 ? -1 : 1) * ARENA.d * 0.26
+    return [x, z]
+  }
+
+  const mySlot = slotFor(selfUid)
+  me.pos.set(mySlot[0], 0, mySlot[1])
+  yaw = Math.atan2(-(0 - me.pos.x), -(0 - me.pos.z))   // 朝场地中心
+  pitch = 0
+
+  for (const p of players.values()) {
+    p.alive = true; p.hp = HP_MAX
+    const sl = slotFor(p.userId || '')
+    p.mesh.position.set(sl[0], 0, sl[1])
+    p.targetPos = [sl[0], sl[1]]
+    p.targetYaw = Math.atan2(me.pos.x - sl[0], me.pos.z - sl[1])
+    p.mesh.rotation.y = p.targetYaw
+  }
+
+  dlog('开局，' + Math.round(dur / 1000) + ' 秒，' + total + ' 人')
   doLock()
   loop()
 }
@@ -818,10 +848,11 @@ function loop() {
 
   // 远端插值
   for (const p of players.values()) {
-    if (p.targetPos) {
-      const a = clamp(dt * 1000 / INTERP_MS, 0, 1)
-      p.mesh.position.x += (p.targetPos[0] - p.mesh.position.x) * a
-      p.mesh.position.z += (p.targetPos[1] - p.mesh.position.z) * a
+    if (Array.isArray(p.targetPos) && Number.isFinite(p.targetPos[0]) && Number.isFinite(p.targetPos[1])) {
+      const a = clamp(dt * 1000 / INTERP_MS, 0.15, 1)
+      const cx = p.mesh.position.x, cz = p.mesh.position.z
+      p.mesh.position.x = Number.isFinite(cx) ? cx + (p.targetPos[0] - cx) * a : p.targetPos[0]
+      p.mesh.position.z = Number.isFinite(cz) ? cz + (p.targetPos[1] - cz) * a : p.targetPos[1]
     }
     p.mesh.rotation.y = p.targetYaw ?? 0
     p.mesh.visible = p.alive
@@ -954,6 +985,15 @@ window.__game = {
   },
   get weapon() { return WEAPON },
   damageAt,
+  getYaw() { return yaw },
+  selfUserId() { return selfInfo ? selfInfo.userId : null },
+  selfPeerId() { return selfInfo ? selfInfo.peerId : null },
+  getCamera() { return camera },
+  sceneStats() {
+    let meshes = 0
+    scene.traverse(o => { if (o.isMesh) meshes++ })
+    return { meshes, children: scene.children.length, renderCalls: renderer.info.render.calls }
+  },
 }
 </script>
 </body>
