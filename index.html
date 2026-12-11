@@ -123,9 +123,10 @@
   <h1>对枪 · 90 秒</h1>
   <div class="sub">90 秒一局，结束时击杀数最高者胜。没有房主，所有人平等直连；谁退出都不会让房间散掉。</div>
   <div class="card" id="panelStart">
-    <button id="btnCreate">建房间</button>
+    <button id="btnCreate" disabled>载入中…</button>
+    <div class="hint" id="bootHint" style="color:#d29922">正在加载引擎（首次约需 2-5 秒，之后有缓存）</div>
     <input id="codeInput" placeholder="房间码" maxlength="6" autocomplete="off">
-    <button id="btnJoin" class="ghost">加入</button>
+    <button id="btnJoin" class="ghost" disabled>加入</button>
   </div>
   <div class="card" id="panelRoom" style="display:none">
     <div style="font-size:13px;color:#8b949e;text-align:center">把这个码发给朋友，他们输进去就能玩</div>
@@ -133,7 +134,7 @@
     <button id="btnStart">开始对枪</button>
     <div class="hint" id="waitHint">等待其他人加入…</div>
   </div>
-  <button id="btnDiag" class="ghost" style="font-size:13px;padding:8px 14px">查看网络诊断</button>
+  <button id="btnDiag" class="ghost" style="font-size:13px;padding:8px 14px" disabled>查看网络诊断</button>
   <div id="diag">
     <table><tbody id="diagBody"></tbody></table>
     <div style="margin-top:8px;color:#8b949e" id="diagLog"></div>
@@ -143,6 +144,18 @@
 <script type="module">
 import { joinRoom, defaultRelayUrls } from './trystero.min.js'
 import * as THREE from './three.module.min.js'
+
+// 载入超时兜底：如果 12 秒后按钮仍是禁用的，说明引擎没能加载（网络失败/缓存损坏）
+setTimeout(() => {
+  const b = document.querySelector('#btnCreate')
+  if (b && b.disabled) {
+    const h = document.querySelector('#bootHint')
+    if (h) {
+      h.innerHTML = '⚠️ 引擎加载失败或过慢。<br>请刷新页面重试；若反复失败，检查网络能否访问 github.io'
+      h.style.color = '#f85149'
+    }
+  }
+}, 12000)
 
 /* ============ 常量 ============ */
 // 2026-12-11 直连实测：只保留速度快且稳定的 6 个。
@@ -867,6 +880,13 @@ function boot() {
 
   // 自己
   me = { pos: new THREE.Vector3(0, 0, 0), hp: HP_MAX, alive: true, kills: 0, deaths: 0, ammo: WEAPON.mag }
+
+  // 引擎就绪后才允许操作，避免"看得到按钮但点了没反应"
+  $('#btnCreate').disabled = false
+  $('#btnCreate').textContent = '建房间'
+  $('#btnJoin').disabled = false
+  $('#btnDiag').disabled = false
+  const bh = $('#bootHint'); if (bh) bh.style.display = 'none'
 
   $('#btnCreate').onclick = () => {
     if (room) return
