@@ -224,6 +224,7 @@ const GRAVITY = 22              // m/s^2
 const JUMP_V = 8.9              // 起跳初速 m/s  → 最高约 1.8m（能上 1.6m 矮箱，上不了 3m 高墙）
 const STEP_UP = 0.45            // 可直接走上去的台阶高度
 const RELOAD_MS = 1800          // 换弹耗时
+const SPAWN_INVULN_MS = 1500    // 出生保护时长
 
 /* ============ 状态 ============ */
 let renderer, scene, camera, clock
@@ -853,10 +854,17 @@ async function startRoom(code) {
     p.lastT = now()
     if (typeof data.hp === 'number') p.hp = data.hp
     if (typeof data.a === 'boolean') p.alive = data.a
+    if (typeof data.k === 'number') p.kills = data.k
+    if (typeof data.d === 'number') p.deaths = data.d
   })
 
   hitAct.onMessage((data, { peerId }) => {
     if (data.v === selfInfo.peerId || data.v === selfInfo.userId) {
+      // 出生保护期内免疫
+      if (now() < (me.invulnUntil || 0)) {
+        feed('<span style="color:#3fb950">出生保护，免疫一次</span>')
+        return
+      }
       // 我被打中：以对方算出的伤害为准（伤害本身已包含距离衰减）
       me.hp -= data.d
       updateHp()
@@ -869,6 +877,16 @@ async function startRoom(code) {
 
   startAct.onMessage((data, { peerId }) => {
     if (!roundActive) beginRound(data.dur || ROUND_MS)
+  })
+
+  // 击杀播报：谁杀了谁，全房间可见
+  const killAct = room.makeAction('kill')
+  netSend.kill = killAct.send
+  killAct.onMessage((data, { userId }) => {
+    const killer = data.k === selfInfo.userId ? '你' : String(data.k || userId || '').slice(0, 6)
+    const victim = data.v === selfInfo.userId ? '你' : String(data.v || '').slice(0, 6)
+    if (data.k === selfInfo.userId || data.v === selfInfo.userId) return  // 自己相关的本地已提示过
+    feed(`<span style="color:#8b949e">${killer} 击杀了 ${victim}</span>`)
   })
 
   room.onPeerJoin(({ peerId, userId }) => {
@@ -948,6 +966,7 @@ function netTick() {
     netSend.pos({
       p: [me.pos.x, me.pos.z], y: yaw,
       hp: me.hp, a: me.alive,
+      k: me.kills, d: me.deaths,      // 击杀/死亡也要同步，否则记分板是假的
     }).catch(() => {})
   }
 }
@@ -1014,6 +1033,8 @@ function hitRemote(victimPid, dmg, isHead, dist) {
     feed(`${tag} <b>${Math.round(d)}m</b> · 你击杀了 <b>${String(p.userId).slice(0, 6)}</b>`)
     sfxKill()
     hitmarker(true)
+    // 全房间播报
+    netSend.kill?.({ k: selfInfo.userId, v: p.userId }).catch(() => {})
     // 对方会在 3 秒后自行重生并广播；这里只做本地兜底标记
     setTimeout(() => {
       const q = players.get(victimPid)
@@ -1064,6 +1085,9 @@ function respawn() {
     if (minD > bestD) { bestD = minD; best = cand }
   }
   me.pos.set(best.x, 0, best.z)
+  me.vy = 0; me.onGround = true
+  me.invulnUntil = now() + SPAWN_INVULN_MS
+  feed('<span style="color:#3fb950">已重生，1.5 秒出生保护</span>')
   $('#dead').style.display = 'none'
   updateHp(); updateHud(); doLock()
 }
@@ -1271,7 +1295,7 @@ function boot() {
     pos: new THREE.Vector3(0, 0, 0),   // y 是脚底离地高度
     vy: 0, onGround: true, jumpHeld: false,
     hp: HP_MAX, alive: true, kills: 0, deaths: 0, ammo: WEAPON.mag,
-    reloading: false, reloadAt: 0, spray: 0,
+    reloading: false, reloadAt: 0, spray: 0, invulnUntil: 0,
   }
 
   // 引擎就绪后才允许操作，避免"看得到按钮但点了没反应"
