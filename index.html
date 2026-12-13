@@ -231,7 +231,7 @@ let room = null, selfInfo = null
 const players = new Map()    // peerId -> {mesh, pos, yaw, hp, alive, kills, deaths, lastT, targetPos, rtt}
 let me = null                // 自己
 let running = false, roundEndsAt = 0, roundActive = false
-let lastFire = 0, keys = {}, yaw = 0, pitch = 0, locked = false, recoilPending = 0
+let lastFire = 0, keys = {}, yaw = 0, pitch = 0, locked = false, recoilPending = 0, firing = false
 let netState = { peers: 0, rtt: null, way: '—', v6: '—' }
 const diagRows = []
 let diagLogLines = []
@@ -426,6 +426,86 @@ function makeAvatar(color) {
   return g
 }
 
+/* ============ 第一人称枪模型（挂在相机上）============ */
+let vmGun = null, vmFlash = null, vmKick = 0, vmBob = 0
+
+function buildViewModel() {
+  vmGun = new THREE.Group()
+
+  const metal = new THREE.MeshLambertMaterial({ color: 0x39424e })
+  const dark = new THREE.MeshLambertMaterial({ color: 0x1f2730 })
+  const accent = new THREE.MeshBasicMaterial({ color: 0x58a6ff })
+
+  // 机匣
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.11, 0.42), metal)
+  body.position.set(0, -0.04, -0.24)
+  vmGun.add(body)
+  // 枪管
+  const barrel = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.045, 0.34), dark)
+  barrel.position.set(0, 0.01, -0.55)
+  vmGun.add(barrel)
+  // 握把（右下倾斜）
+  const grip = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.14, 0.08), dark)
+  grip.position.set(0, -0.14, -0.08)
+  grip.rotation.x = 0.28
+  vmGun.add(grip)
+  // 弹匣
+  const mag = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.13, 0.07), dark)
+  mag.position.set(0, -0.15, -0.2)
+  mag.rotation.x = -0.14
+  vmGun.add(mag)
+  // 准星
+  const sight = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.05, 0.012), accent)
+  sight.position.set(0, 0.075, -0.46)
+  vmGun.add(sight)
+
+  // 枪口火焰（默认隐藏）
+  vmFlash = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.18, 0.18),
+    new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0, depthWrite: false })
+  )
+  vmFlash.position.set(0, 0.01, -0.74)
+  vmGun.add(vmFlash)
+
+  // 放到右下角，稍微向内侧转
+  vmGun.position.set(0.20, -0.20, -0.42)
+  vmGun.rotation.set(0, -0.06, 0)
+  camera.add(vmGun)
+  scene.add(camera)          // 相机加进场景才会渲染它的子物体
+}
+
+function updateViewModel(dt) {
+  if (!vmGun) return
+  // 开火后座：枪往后退一点再弹回
+  vmKick = Math.max(0, vmKick - dt * 6)
+  const kick = Math.sin(vmKick * Math.PI) * 0.05
+  vmGun.position.z = -0.42 + kick
+  vmGun.rotation.x = kick * 1.4
+
+  // 走动晃动（轻微）
+  if (me && me.onGround && (keys.KeyW || keys.KeyS || keys.KeyA || keys.KeyD)) {
+    vmBob += dt * 9
+    vmGun.position.x = 0.20 + Math.sin(vmBob) * 0.008
+    vmGun.position.y = -0.20 + Math.abs(Math.cos(vmBob)) * 0.006
+  } else {
+    vmBob = 0
+    vmGun.position.x += (0.20 - vmGun.position.x) * 0.2
+    vmGun.position.y += (-0.20 - vmGun.position.y) * 0.2
+  }
+
+  // 枪口火焰快速淡出
+  if (vmFlash && vmFlash.material.opacity > 0) {
+    vmFlash.material.opacity = Math.max(0, vmFlash.material.opacity - dt * 14)
+  }
+}
+
+function flashMuzzle() {
+  if (!vmFlash) return
+  vmFlash.material.opacity = 0.95
+  vmFlash.rotation.z = Math.random() * Math.PI
+  vmKick = 1
+}
+
 /* ============ 输入 ============ */
 function bindInput() {
   addEventListener('keydown', e => {
@@ -444,9 +524,16 @@ function bindInput() {
     pitch -= e.movementY * 0.0022
     pitch = clamp(pitch, -Math.PI / 2 + .05, Math.PI / 2 - .05)
   })
+  // 连发：按下开始，松开停止；真正的开火节奏由 loop 按射速控制
   addEventListener('mousedown', e => {
-    if (e.button === 0 && locked) tryFire()
+    if (e.button === 0) { firing = true; if (locked) tryFire() }
   })
+  addEventListener('mouseup', e => {
+    if (e.button === 0) firing = false
+  })
+  // 失焦/解锁时一定要停火，否则会"粘住"
+  addEventListener('blur', () => { firing = false })
+  document.addEventListener('pointerlockchange', () => { if (!document.pointerLockElement) firing = false })
   $('#c').addEventListener('click', () => { if (running && !locked) doLock() })
   document.addEventListener('pointerlockchange', () => {
     locked = document.pointerLockElement === $('#c')
@@ -645,6 +732,7 @@ function tryFire() {
   me.ammo--
   $('#ammo').textContent = me.ammo + ' / ∞'
   sfxShot()
+  flashMuzzle()
 
   // 后坐力：抬枪口（垂直 + 随机水平），随后在 loop 里自动回落
   pitch += WEAPON.recoilV
@@ -1087,6 +1175,9 @@ function loop() {
   $('#timer').className = left < 10000 ? 'warn' : ''
   if (left <= 0) { endRound(); return }
 
+  // 连发：按住左键时按武器射速持续开火
+  if (firing && locked && me.alive && !me.reloading) tryFire()
+
   // 后坐力回落（松手后枪口慢慢归位）
   if (recoilPending > 0) {
     const back = Math.min(recoilPending, dt * 0.9)
@@ -1102,6 +1193,7 @@ function loop() {
   movePlayer(dt)
   tickReload()
   tickTargets()
+  updateViewModel(dt)
   if (wasAir && me.onGround && yBefore > 0.3) sfxLand()
   if (!wasAir && !me.onGround && me.pos.y > 0) sfxJump()
 
@@ -1171,6 +1263,7 @@ function boot() {
 
   initScene()
   collectWalls()
+  buildViewModel()
   bindInput()
 
   // 自己
@@ -1269,6 +1362,21 @@ window.__game = {
   // 绕过射速限制直接开一枪（测试用）
   forceFire() { lastFire = 0; me.spray = 0; tryFire() },
   get targets() { return practiceTargets },
+  // 连发测试：headless 里没有真实 pointer lock，需要强制
+  setLocked(v) { locked = !!v },
+  setFiring(v) { firing = !!v },
+  get isFiring() { return firing },
+  get firingLocked() { return locked },
+  vmInfo() {
+    if (!vmGun) return null
+    return {
+      visible: vmGun.visible,
+      children: vmGun.children.length,
+      pos: [vmGun.position.x, vmGun.position.y, vmGun.position.z],
+      flashOpacity: vmFlash ? vmFlash.material.opacity : null,
+      cameraParent: camera.parent ? camera.parent.type : 'none',
+    }
+  },
   // 调试：返回一条射线上所有命中对象（用于排查"打不中"）
   raycastDebug() {
     camera.position.set(me.pos.x, EYE_H + me.pos.y, me.pos.z)
