@@ -26,6 +26,11 @@
   #cross::after{left:50%;bottom:0;width:2px;height:8px;margin-left:-1px}
   .hdot{position:absolute;top:50%;left:0;width:8px;height:2px;margin-top:-1px;background:#3fb950}
   .hdot2{position:absolute;top:50%;right:0;width:8px;height:2px;margin-top:-1px;background:#3fb950}
+  /* 命中标记：准星瞬间变白十字 */
+  #cross.hit::before,#cross.hit::after{background:#fff;opacity:1}
+  #cross.hit .hdot,#cross.hit .hdot2{background:#fff}
+  #cross.kill::before,#cross.kill::after{background:#f85149}
+  #cross.kill .hdot,#cross.kill .hdot2{background:#f85149}
   /* 左下：血/弹药 */
   #vitals{position:absolute;left:18px;bottom:18px;background:rgba(13,17,23,.72);
     border:1px solid #30363d;border-radius:8px;padding:10px 14px;min-width:150px}
@@ -94,6 +99,9 @@
     <div class="row"><span>生命</span><span id="hpnum">100</span></div>
     <div id="hpbar"><div id="hpfill" style="width:100%"></div></div>
     <div class="row" style="margin-top:8px"><span>弹药</span><span id="ammo">30 / ∞</span></div>
+    <div class="row" style="margin-top:6px;color:#8b949e;font-size:11px">
+      <span>空格 跳跃</span><span>R 换弹</span>
+    </div>
   </div>
   <div id="net">
     <div class="row" style="display:flex;justify-content:space-between;gap:10px">
@@ -194,6 +202,12 @@ const HP_MAX = 100
 const NET_HZ = 15                       // 位置广播频率
 const INTERP_MS = 100
 
+// 跳跃：重力比现实大，手感更"干脆"，滞空约 0.6s、可跳上 1.4m 掩体
+const GRAVITY = 22              // m/s^2
+const JUMP_V = 8.9              // 起跳初速 m/s  → 最高约 1.8m（能上 1.6m 矮箱，上不了 3m 高墙）
+const STEP_UP = 0.45            // 可直接走上去的台阶高度
+const RELOAD_MS = 1800          // 换弹耗时
+
 /* ============ 状态 ============ */
 let renderer, scene, camera, clock
 let room = null, selfInfo = null
@@ -209,6 +223,50 @@ let diagLogLines = []
 const $ = s => document.querySelector(s)
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v
 const now = () => performance.now()
+
+/* ============ 音效（WebAudio 合成，不加载任何音频文件）============ */
+let actx = null
+function audio() {
+  if (!actx) {
+    try { actx = new (window.AudioContext || window.webkitAudioContext)() } catch { return null }
+  }
+  if (actx.state === 'suspended') actx.resume()
+  return actx
+}
+function noiseBurst(dur, vol, freqHigh) {
+  const a = audio(); if (!a) return
+  const n = Math.floor(a.sampleRate * dur)
+  const buf = a.createBuffer(1, n, a.sampleRate)
+  const d = buf.getChannelData(0)
+  for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / n)
+  const src = a.createBufferSource(); src.buffer = buf
+  const bp = a.createBiquadFilter(); bp.type = 'bandpass'
+  bp.frequency.value = freqHigh || 1800; bp.Q.value = 0.8
+  const g = a.createGain()
+  g.gain.setValueAtTime(vol, a.currentTime)
+  g.gain.exponentialRampToValueAtTime(0.001, a.currentTime + dur)
+  src.connect(bp); bp.connect(g); g.connect(a.destination); src.start()
+}
+function tone(freq, dur, vol, type) {
+  const a = audio(); if (!a) return
+  const o = a.createOscillator(); o.type = type || 'sine'; o.frequency.value = freq
+  const g = a.createGain()
+  g.gain.setValueAtTime(vol, a.currentTime)
+  g.gain.exponentialRampToValueAtTime(0.001, a.currentTime + dur)
+  o.connect(g); g.connect(a.destination); o.start(); o.stop(a.currentTime + dur)
+}
+function sfxShot() {
+  noiseBurst(0.09, 0.28, 1400)
+  tone(120, 0.07, 0.18, 'square')
+}
+function sfxHit(head) {
+  tone(head ? 1500 : 950, 0.06, 0.16, 'square')
+}
+function sfxKill() { tone(660, 0.09, 0.16); setTimeout(() => tone(990, 0.12, 0.14), 70) }
+function sfxHurt() { noiseBurst(0.14, 0.22, 420); tone(90, 0.12, 0.14, 'sawtooth') }
+function sfxReload() { tone(420, 0.05, 0.1, 'square'); setTimeout(() => tone(300, 0.06, 0.1, 'square'), 160) }
+function sfxJump() { tone(280, 0.05, 0.06) }
+function sfxLand() { noiseBurst(0.06, 0.1, 300) }
 
 // 距离衰减：falloffStart 内满伤害，之后线性降到 minDmg，falloffEnd 以外不再降低
 function damageAt(distM, isHead) {
@@ -235,6 +293,15 @@ function dlog(m) {
   if (diagLogLines.length > 60) diagLogLines.shift()
   $('#diagLog').textContent = diagLogLines.slice(-8).join('\n')
 }
+// 命中时准星闪一下（白色 X）
+function hitmarker(isKill) {
+  const el = $('#cross')
+  if (!el) return
+  el.classList.add('hit')
+  if (isKill) el.classList.add('kill')
+  setTimeout(() => { el.classList.remove('hit'); el.classList.remove('kill') }, 220)
+}
+
 function feed(html) {
   const d = document.createElement('div')
   d.innerHTML = html
@@ -347,6 +414,8 @@ function bindInput() {
   addEventListener('keydown', e => {
     keys[e.code] = true
     if (e.code === 'Escape') doUnlock()
+    if (e.code === 'KeyR') startReload()
+    if (e.code === 'Space' && running) e.preventDefault()
   })
   addEventListener('keyup', e => { keys[e.code] = false })
   addEventListener('mousemove', e => {
@@ -397,32 +466,88 @@ function movePlayer(dt) {
   // 边界
   me.pos.x = clamp(me.pos.x, -ARENA.w / 2 + PLAYER_R, ARENA.w / 2 - PLAYER_R)
   me.pos.z = clamp(me.pos.z, -ARENA.d / 2 + PLAYER_R, ARENA.d / 2 - PLAYER_R)
-  // 与掩体碰撞（圆 vs 轴对齐盒，2D 简化）
+
+  // 与掩体碰撞（圆 vs 轴对齐盒，含"能站上去"处理）
   for (const c of colliders) {
+    const top = c.y + c.h / 2                 // 掩体顶面高度
     const hw = c.w / 2 + PLAYER_R, hd = c.d / 2 + PLAYER_R
     const dx = me.pos.x - c.x, dz = me.pos.z - c.z
     if (Math.abs(dx) < hw && Math.abs(dz) < hd) {
-      // 推出最近的一面
+      // 脚底高于顶面（含台阶容差）→ 不挡人，作为可站立面
+      if (me.pos.y >= top - STEP_UP) continue
+      // 否则推出最近的一面
       const px = hw - Math.abs(dx), pz = hd - Math.abs(dz)
       if (px < pz) me.pos.x += Math.sign(dx || 1) * px
       else me.pos.z += Math.sign(dz || 1) * pz
     }
   }
+
+  // ---- 垂直物理：重力 + 落地检测（地面 or 掩体顶面）----
+  me.vy -= GRAVITY * dt
+  me.pos.y += me.vy * dt
+
+  // 计算脚下的支撑高度
+  let groundY = 0
+  for (const c of colliders) {
+    const top = c.y + c.h / 2
+    const hw = c.w / 2, hd = c.d / 2
+    if (Math.abs(me.pos.x - c.x) <= hw + PLAYER_R * 0.5 &&
+        Math.abs(me.pos.z - c.z) <= hd + PLAYER_R * 0.5) {
+      if (top > groundY && top <= me.pos.y + STEP_UP) groundY = top
+    }
+  }
+  if (me.pos.y <= groundY) {
+    me.pos.y = groundY
+    me.vy = 0
+    me.onGround = true
+  } else {
+    me.onGround = false
+  }
+
+  // 跳跃：只在"刚按下"这一帧触发（按住空格不会连跳）
+  if (keys.Space && !me.jumpHeld && me.onGround && me.alive) {
+    me.vy = JUMP_V
+    me.onGround = false
+    if (typeof sfxJump === 'function') sfxJump()
+  }
+  me.jumpHeld = !!keys.Space
+}
+
+// 换弹
+function startReload() {
+  if (!me || !me.alive || me.reloading) return
+  if (me.ammo >= WEAPON.mag) return
+  me.reloading = true
+  me.reloadAt = now() + RELOAD_MS
+  $('#ammo').textContent = '换弹中…'
+  feed('<span style="color:#8b949e">换弹中…</span>')
+  sfxReload()
+}
+
+function tickReload() {
+  if (!me || !me.reloading) return
+  if (now() >= me.reloadAt) {
+    me.reloading = false
+    me.ammo = WEAPON.mag
+    $('#ammo').textContent = me.ammo + ' / ∞'
+  }
 }
 
 /* ============ 射击 ============ */
 function tryFire() {
-  if (!roundActive || !me.alive) return
+  if (!roundActive || !me.alive || me.reloading) return
   const t = now()
   if (t - lastFire < WEAPON.fireMs) return
   if (me.ammo <= 0) {
-    if (t - lastFire > 900) { feed('<span style="color:#d29922">弹药耗尽</span>'); }
+    // 空弹匣自动换弹，避免玩家卡在"打不出来"
+    if (t - lastFire > 400 && !me.reloading) startReload()
     lastFire = t
     return
   }
   lastFire = t
   me.ammo--
   $('#ammo').textContent = me.ammo + ' / ∞'
+  sfxShot()
 
   // 射线：从眼睛沿视线方向
   const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion)
@@ -533,6 +658,7 @@ async function startRoom(code) {
       me.hp -= data.d
       updateHp()
       $('#hurt').style.opacity = '1'
+      sfxHurt()
       setTimeout(() => $('#hurt').style.opacity = '0', 220)
       if (me.hp <= 0) die(peerId)
     }
@@ -683,6 +809,8 @@ function hitRemote(victimPid, dmg, isHead, dist) {
     updateHud()
     renderBoard()
     feed(`${tag} <b>${Math.round(d)}m</b> · 你击杀了 <b>${String(p.userId).slice(0, 6)}</b>`)
+    sfxKill()
+    hitmarker(true)
     // 对方会在 3 秒后自行重生并广播；这里只做本地兜底标记
     setTimeout(() => {
       const q = players.get(victimPid)
@@ -690,6 +818,8 @@ function hitRemote(victimPid, dmg, isHead, dist) {
     }, RESPAWN_MS)
   } else {
     feed(`${tag} <span class="warn">-${Math.round(dmg)}</span> <span style="color:#8b949e">${Math.round(d)}m</span>`)
+    sfxHit(isHead)
+    hitmarker(false)
   }
 }
 
@@ -838,12 +968,17 @@ function loop() {
   $('#timer').className = left < 10000 ? 'warn' : ''
   if (left <= 0) { endRound(); return }
 
-  // 移动
+  // 移动（含垂直物理）
+  const wasAir = !me.onGround
+  const yBefore = me.pos.y
   movePlayer(dt)
+  tickReload()
+  if (wasAir && me.onGround && yBefore > 0.3) sfxLand()
+  if (!wasAir && !me.onGround && me.pos.y > 0) sfxJump()
 
   // 自己位置 → 相机
   if (!locked && running) { /* 未锁定时也能转视角？不，保持 */ }
-  camera.position.set(me.pos.x, EYE_H, me.pos.z)
+  camera.position.set(me.pos.x, EYE_H + me.pos.y, me.pos.z)
   camera.rotation.set(pitch, yaw, 0, 'YXZ')
 
   // 远端插值
@@ -910,7 +1045,12 @@ function boot() {
   bindInput()
 
   // 自己
-  me = { pos: new THREE.Vector3(0, 0, 0), hp: HP_MAX, alive: true, kills: 0, deaths: 0, ammo: WEAPON.mag }
+  me = {
+    pos: new THREE.Vector3(0, 0, 0),   // y 是脚底离地高度
+    vy: 0, onGround: true, jumpHeld: false,
+    hp: HP_MAX, alive: true, kills: 0, deaths: 0, ammo: WEAPON.mag,
+    reloading: false, reloadAt: 0,
+  }
 
   // 引擎就绪后才允许操作，避免"看得到按钮但点了没反应"
   $('#btnCreate').disabled = false
@@ -986,6 +1126,14 @@ window.__game = {
   get weapon() { return WEAPON },
   damageAt,
   getYaw() { return yaw },
+  // 物理测试钩子
+  setY(y) { if (me) me.pos.y = y },
+  setVy(v) { if (me) me.vy = v },
+  setOnGround(b) { if (me) me.onGround = b },
+  pressKey(code, down) { keys[code] = !!down },
+  stepPhysics(dt) { if (me) movePlayer(dt) },
+  startReload,
+  getColliders() { return colliders },
   selfUserId() { return selfInfo ? selfInfo.userId : null },
   selfPeerId() { return selfInfo ? selfInfo.peerId : null },
   getCamera() { return camera },
