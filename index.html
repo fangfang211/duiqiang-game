@@ -93,14 +93,19 @@
     <div><b id="kills">0</b> <span class="scoreline">击杀</span></div>
     <div id="timer">90</div>
     <div><b id="deaths">0</b> <span class="scoreline">死亡</span></div>
+    <div><b id="thits" style="color:#d29922">0</b> <span class="scoreline">打靶</span></div>
   </div>
   <div id="cross"><span class="hdot"></span><span class="hdot2"></span></div>
   <div id="vitals">
     <div class="row"><span>生命</span><span id="hpnum">100</span></div>
     <div id="hpbar"><div id="hpfill" style="width:100%"></div></div>
-    <div class="row" style="margin-top:8px"><span>弹药</span><span id="ammo">30 / ∞</span></div>
+    <div class="row" style="margin-top:8px"><span>武器</span><span id="wname" style="color:#58a6ff;font-weight:700">AR</span></div>
+    <div class="row"><span>弹药</span><span id="ammo">30 / ∞</span></div>
     <div class="row" style="margin-top:6px;color:#8b949e;font-size:11px">
       <span>空格 跳跃</span><span>R 换弹</span>
+    </div>
+    <div class="row" style="color:#8b949e;font-size:11px">
+      <span>1 AR</span><span>2 SMG</span><span>3 DMR</span>
     </div>
   </div>
   <div id="net">
@@ -187,17 +192,29 @@ const PLAYER_H = 1.7
 const EYE_H = 1.55
 // 武器：伤害随距离线性衰减（不是固定"几发致死"）
 // 每一枪的伤害 = baseDmg 到 minDmg 之间按距离插值，爆头再乘 headMult
-const WEAPON = {
-  name: 'AR',
-  fireMs: 110,        // 射速 ~545 rpm
-  mag: 30,
-  baseDmg: 34,        // 近距（<= falloffStart）单发躯干伤害
-  minDmg: 20,         // 远距（>= falloffEnd）单发躯干伤害
-  falloffStart: 12,   // 米
-  falloffEnd: 50,     // 米
-  headMult: 1.8,      // 爆头倍率
-  range: 120,         // 最大射程
+// 三把枪：射速 / 弹匣 / 伤害衰减 / 后坐力 各不相同
+// 取舍思路：AR 全能、SMG 近战压制、DMR 远距点射
+const WEAPONS = {
+  ar: {
+    name: 'AR', key: '1',
+    fireMs: 110, mag: 30, reloadMs: 1800,
+    baseDmg: 34, minDmg: 20, falloffStart: 12, falloffEnd: 50, headMult: 1.8,
+    range: 120, spread: 0.0035, recoilV: 0.010, recoilH: 0.004,
+  },
+  smg: {
+    name: 'SMG', key: '2',
+    fireMs: 70, mag: 35, reloadMs: 1400,
+    baseDmg: 24, minDmg: 12, falloffStart: 8, falloffEnd: 32, headMult: 1.5,
+    range: 80, spread: 0.0065, recoilV: 0.008, recoilH: 0.006,
+  },
+  dmr: {
+    name: 'DMR', key: '3',
+    fireMs: 420, mag: 10, reloadMs: 2200,
+    baseDmg: 62, minDmg: 48, falloffStart: 25, falloffEnd: 70, headMult: 2.4,
+    range: 160, spread: 0.0012, recoilV: 0.028, recoilH: 0.003,
+  },
 }
+let WEAPON = WEAPONS.ar          // 当前武器（开始后可在 1/2/3 间切换）
 const HP_MAX = 100
 const NET_HZ = 15                       // 位置广播频率
 const INTERP_MS = 100
@@ -214,7 +231,7 @@ let room = null, selfInfo = null
 const players = new Map()    // peerId -> {mesh, pos, yaw, hp, alive, kills, deaths, lastT, targetPos, rtt}
 let me = null                // 自己
 let running = false, roundEndsAt = 0, roundActive = false
-let lastFire = 0, keys = {}, yaw = 0, pitch = 0, locked = false
+let lastFire = 0, keys = {}, yaw = 0, pitch = 0, locked = false, recoilPending = 0
 let netState = { peers: 0, rtt: null, way: '—', v6: '—' }
 const diagRows = []
 let diagLogLines = []
@@ -415,6 +432,9 @@ function bindInput() {
     keys[e.code] = true
     if (e.code === 'Escape') doUnlock()
     if (e.code === 'KeyR') startReload()
+    if (e.code === 'Digit1') switchWeapon('ar')
+    if (e.code === 'Digit2') switchWeapon('smg')
+    if (e.code === 'Digit3') switchWeapon('dmr')
     if (e.code === 'Space' && running) e.preventDefault()
   })
   addEventListener('keyup', e => { keys[e.code] = false })
@@ -513,12 +533,31 @@ function movePlayer(dt) {
   me.jumpHeld = !!keys.Space
 }
 
+// 切枪（1/2/3），换弹中不能切
+function switchWeapon(id) {
+  if (!me || me.reloading) return
+  const w = WEAPONS[id]
+  if (!w || w === WEAPON) return
+  WEAPON = w
+  me.ammo = w.mag
+  me.reloading = false
+  $('#ammo').textContent = me.ammo + ' / ∞'
+  updateWeaponHud()
+  sfxReload()
+  feed(`<span style="color:#58a6ff">切换 ${w.name}</span>`)
+}
+
+function updateWeaponHud() {
+  const el = $('#wname')
+  if (el) el.textContent = WEAPON.name
+}
+
 // 换弹
 function startReload() {
   if (!me || !me.alive || me.reloading) return
   if (me.ammo >= WEAPON.mag) return
   me.reloading = true
-  me.reloadAt = now() + RELOAD_MS
+  me.reloadAt = now() + (WEAPON.reloadMs || RELOAD_MS)
   $('#ammo').textContent = '换弹中…'
   feed('<span style="color:#8b949e">换弹中…</span>')
   sfxReload()
@@ -530,6 +569,64 @@ function tickReload() {
     me.reloading = false
     me.ammo = WEAPON.mag
     $('#ammo').textContent = me.ammo + ' / ∞'
+  }
+}
+
+/* ============ 练习靶（单人 / 房间没人时也能练枪）============ */
+const practiceTargets = []  // {mesh,hp,alive,respawnAt,x,z,y}
+let targetHits = 0, targetBest = 0
+
+function spawnTarget(x, z, y) {
+  const mesh = new THREE.Mesh(
+    new THREE.BoxGeometry(0.8, 0.8, 0.8),
+    new THREE.MeshLambertMaterial({ color: 0xf85149 })
+  )
+  mesh.position.set(x, y ?? 1.2, z)
+  scene.add(mesh)
+  practiceTargets.push({ mesh, hp: 100, alive: true, respawnAt: 0, x, z, y: y ?? 1.2 })
+}
+
+function resetTargets() {
+  for (const t of practiceTargets) { scene.remove(t.mesh); t.mesh.geometry.dispose(); t.mesh.material.dispose() }
+  practiceTargets.length = 0
+  // 三个靶子分布在场地另一侧，方便练远距离
+  spawnTarget(-20, -14, 1.2)
+  spawnTarget(-8, 10, 3.2)      // 高一点的，需要跳/抬头打
+  spawnTarget(14, -6, 1.2)
+}
+
+function tickTargets() {
+  if (!practiceTargets.length) return
+  if (!roundActive) return
+  const t = now()
+  for (const tg of practiceTargets) {
+    if (!tg.alive && t >= tg.respawnAt) {
+      tg.alive = true
+      tg.hp = 100
+      tg.mesh.visible = true
+    }
+    // 轻微上下浮动，增加命中难度
+    if (tg.alive) {
+      tg.mesh.position.y = tg.y + Math.sin(t * 0.0022 + tg.x) * 0.25
+      tg.mesh.rotation.y = t * 0.0014
+    }
+  }
+}
+
+function hitTarget(tg, dmg) {
+  tg.hp -= dmg
+  sfxHit(false)
+  hitmarker(false)
+  if (tg.hp <= 0) {
+    tg.alive = false
+    tg.mesh.visible = false
+    tg.respawnAt = now() + 1200
+    targetHits++
+    targetBest = Math.max(targetBest, targetHits)
+    sfxKill()
+    hitmarker(true)
+    feed(`靶子命中 <span class="ok">+1</span>（本局 ${targetHits}）`)
+    updateHud()
   }
 }
 
@@ -549,23 +646,41 @@ function tryFire() {
   $('#ammo').textContent = me.ammo + ' / ∞'
   sfxShot()
 
-  // 射线：从眼睛沿视线方向
+  // 后坐力：抬枪口（垂直 + 随机水平），随后在 loop 里自动回落
+  pitch += WEAPON.recoilV
+  yaw += (Math.random() - 0.5) * WEAPON.recoilH * 2
+  recoilPending += WEAPON.recoilV
+
+  // 开火前先把相机同步到当前位置/朝向，避免用到上一帧的旧坐标
+  camera.position.set(me.pos.x, EYE_H + me.pos.y, me.pos.z)
+  camera.rotation.set(pitch, yaw, 0, 'YXZ')
+
+  // 射线：从眼睛沿视线方向，附加随机散布（连发时逐渐扩散）
   const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion)
+  const spread = WEAPON.spread * (1 + Math.min(me.spray, 6) * 0.5)
+  dir.x += (Math.random() - 0.5) * spread
+  dir.y += (Math.random() - 0.5) * spread
+  dir.normalize()
+  me.spray = Math.min(me.spray + 1, 8)      // 连发越久越散
   const origin = camera.position.clone()
-  const raycaster = new THREE.Raycaster(origin, dir, 0, 120)
-  // 收集所有可见玩家 mesh
-  const targets = []
-  for (const [pid, p] of players) {
-    if (!p.alive) continue
-    targets.push(...p.mesh.children)
-  }
-  const hits = raycaster.intersectObjects(targets, false)
+  const raycaster = new THREE.Raycaster(origin, dir, 0, WEAPON.range)
+  // 收集所有可命中的东西：活着的练习靶 + 活着的玩家身体部件
+  const hitables = []
+  for (const tg of practiceTargets) if (tg.alive) hitables.push(tg.mesh)
+  for (const p of players.values()) if (p.alive) hitables.push(...p.mesh.children)
+  const hits = raycaster.intersectObjects(hitables, false)
   const wallHits = raycaster.intersectObjects(wallMeshes, false)
 
   // 最近的命中
   const firstHit = hits.length ? hits[0] : null
   if (firstHit && (!wallHits.length || firstHit.distance < wallHits[0].distance)) {
-    // 找这个 mesh 属于哪个 peer
+    // ① 先看是不是练习靶
+    const tg = practiceTargets.find(t => t.mesh === firstHit.object)
+    if (tg) {
+      hitTarget(tg, damageAt(firstHit.distance, false))
+      return
+    }
+    // ② 再看是不是玩家
     let victimPid = null
     for (const [pid, p] of players) {
       if (p.mesh.children.includes(firstHit.object)) { victimPid = pid; break }
@@ -873,6 +988,8 @@ function updateHp() {
 function updateHud() {
   $('#kills').textContent = me.kills
   $('#deaths').textContent = me.deaths
+  const th = $('#thits')
+  if (th) th.textContent = targetHits
 }
 
 /* 记分板：我自己 + 所有远端 */
@@ -902,6 +1019,8 @@ function beginRound(dur) {
   running = true
   roundEndsAt = now() + dur
   me.kills = 0; me.deaths = 0; me.hp = HP_MAX; me.alive = true; me.ammo = WEAPON.mag
+  targetHits = 0
+  resetTargets()
   updateHud(); updateHp()
   $('#menu').style.display = 'none'
   $('#dead').style.display = 'none'
@@ -949,7 +1068,7 @@ function endRound() {
   $('#panelStart').style.display = 'none'
   $('#panelRoom').style.display = 'flex'
   $('#btnStart').textContent = '再来一局'
-  $('#waitHint').innerHTML = `本局结束：你 <b style="color:#58a6ff">${myK}</b> 杀，第 ${rank} 名<br>` +
+  $('#waitHint').innerHTML = `本局结束：你 <b style="color:#58a6ff">${myK}</b> 杀，打靶 <b style="color:#d29922">${targetHits}</b>，第 ${rank} 名<br>` +
     board.slice(0, 4).map(p => `${String(p.userId).slice(0, 6)}: ${p.kills} 杀`).join('　')
   dlog('本局结束，我 ' + myK + ' 杀')
 }
@@ -968,11 +1087,21 @@ function loop() {
   $('#timer').className = left < 10000 ? 'warn' : ''
   if (left <= 0) { endRound(); return }
 
+  // 后坐力回落（松手后枪口慢慢归位）
+  if (recoilPending > 0) {
+    const back = Math.min(recoilPending, dt * 0.9)
+    pitch -= back
+    recoilPending -= back
+  }
+  // 停火后散布恢复
+  if (me.spray > 0) me.spray = Math.max(0, me.spray - dt * 6)
+
   // 移动（含垂直物理）
   const wasAir = !me.onGround
   const yBefore = me.pos.y
   movePlayer(dt)
   tickReload()
+  tickTargets()
   if (wasAir && me.onGround && yBefore > 0.3) sfxLand()
   if (!wasAir && !me.onGround && me.pos.y > 0) sfxJump()
 
@@ -1049,7 +1178,7 @@ function boot() {
     pos: new THREE.Vector3(0, 0, 0),   // y 是脚底离地高度
     vy: 0, onGround: true, jumpHeld: false,
     hp: HP_MAX, alive: true, kills: 0, deaths: 0, ammo: WEAPON.mag,
-    reloading: false, reloadAt: 0,
+    reloading: false, reloadAt: 0, spray: 0,
   }
 
   // 引擎就绪后才允许操作，避免"看得到按钮但点了没反应"
@@ -1134,6 +1263,29 @@ window.__game = {
   stepPhysics(dt) { if (me) movePlayer(dt) },
   startReload,
   getColliders() { return colliders },
+  get weapons() { return WEAPONS },
+  switchWeapon,
+  getPitch() { return pitch },
+  // 绕过射速限制直接开一枪（测试用）
+  forceFire() { lastFire = 0; me.spray = 0; tryFire() },
+  get targets() { return practiceTargets },
+  // 调试：返回一条射线上所有命中对象（用于排查"打不中"）
+  raycastDebug() {
+    camera.position.set(me.pos.x, EYE_H + me.pos.y, me.pos.z)
+    camera.rotation.set(pitch, yaw, 0, 'YXZ')
+    const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion)
+    const rc = new THREE.Raycaster(camera.position.clone(), dir, 0, WEAPON.range)
+    const liveT = []
+    for (const tg of practiceTargets) if (tg.alive) liveT.push({ type: 'target', mesh: tg.mesh })
+    for (const p of players.values()) if (p.alive) for (const ch of p.mesh.children) liveT.push({ type: 'player', mesh: ch })
+    const objs = liveT.map(o => o.mesh)
+    const hits = rc.intersectObjects([...objs, ...wallMeshes], false)
+    return hits.slice(0, 4).map(h => {
+      const kind = liveT.find(o => o.mesh === h.object)?.type || 'wall'
+      return { kind, dist: Math.round(h.distance * 100) / 100, y: Math.round(h.point.y * 100) / 100 }
+    })
+  },
+  targetHits() { return targetHits },
   selfUserId() { return selfInfo ? selfInfo.userId : null },
   selfPeerId() { return selfInfo ? selfInfo.peerId : null },
   getCamera() { return camera },
