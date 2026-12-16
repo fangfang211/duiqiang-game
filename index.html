@@ -10,6 +10,8 @@
     font:14px/1.5 -apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
     user-select:none;-webkit-user-select:none}
   #c{display:block;width:100%;height:100%}
+  #grade{position:fixed;inset:0;pointer-events:none;z-index:15;
+    background:radial-gradient(ellipse at 50% 48%, rgba(0,0,0,0) 46%, rgba(8,6,4,0.42) 100%);}
   /* HUD */
   #hud{position:fixed;inset:0;pointer-events:none}
   .topbar{position:absolute;top:12px;left:50%;transform:translateX(-50%);
@@ -88,6 +90,7 @@
 <body>
 <canvas id="c"></canvas>
 
+<div id="grade"></div>
 <div id="hud">
   <div class="topbar">
     <div><b id="kills">0</b> <span class="scoreline">击杀</span></div>
@@ -168,7 +171,7 @@ setTimeout(() => {
       h.style.color = '#f85149'
     }
   }
-}, 12000)
+}, 25000)
 
 /* ============ 常量 ============ */
 // 2026-12-11 直连实测：只保留速度快且稳定的 6 个。
@@ -330,37 +333,66 @@ function feed(html) {
 /* ============ 3D 场景 ============ */
 function initScene() {
   renderer = new THREE.WebGLRenderer({ canvas: $('#c'), antialias: true, powerPreference: 'high-performance' })
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.75))
   renderer.setSize(innerWidth, innerHeight)
   renderer.shadowMap.enabled = true
   renderer.shadowMap.type = THREE.PCFSoftShadowMap
+  renderer.toneMapping = THREE.ACESFilmicToneMapping
+  renderer.toneMappingExposure = 1.32
+  renderer.outputColorSpace = THREE.SRGBColorSpace
+
+  // PBR 贴图各向异性
+  const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy())
+  for (const k in PBR) for (const kind of ['color', 'normal', 'rough']) {
+    const t = PBR[k][kind]
+    if (t) { t.anisotropy = maxAniso; t.needsUpdate = true }
+  }
 
   scene = new THREE.Scene()
-  scene.background = new THREE.Color(0x9fbdd8)
-  scene.fog = new THREE.Fog(0xe0d3b8, 55, 190)
+  scene.background = new THREE.Color(0x8f9aa3)
+  scene.fog = new THREE.Fog(0xc2b299, 36, 160)
 
-  camera = new THREE.PerspectiveCamera(75, innerWidth / innerHeight, 0.05, 500)
+  camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, 0.03, 500)
   camera.rotation.order = 'YXZ'
 
-  // 天光 + 太阳（带阴影）
-  scene.add(new THREE.HemisphereLight(0xbfd8ff, 0x7a6f5a, 1.1))
-  const dir = new THREE.DirectionalLight(0xfff1d6, 2.35)
-  dir.position.set(26, 38, 16)
+  // 天光 + 低角度暖阳（长影子、明暗对比）
+  scene.add(new THREE.HemisphereLight(0x9fb8d4, 0x4a4034, 0.95))
+  const dir = new THREE.DirectionalLight(0xffd6a8, 3.0)
+  dir.position.set(34, 24, 14)
   dir.castShadow = true
-  dir.shadow.mapSize.set(1024, 1024)
-  dir.shadow.camera.left = -42
-  dir.shadow.camera.right = 42
-  dir.shadow.camera.top = 30
-  dir.shadow.camera.bottom = -30
+  dir.shadow.mapSize.set(2048, 2048)
+  dir.shadow.camera.left = -40
+  dir.shadow.camera.right = 40
+  dir.shadow.camera.top = 32
+  dir.shadow.camera.bottom = -32
   dir.shadow.camera.near = 1
-  dir.shadow.camera.far = 120
-  dir.shadow.bias = -0.0006
+  dir.shadow.camera.far = 130
+  dir.shadow.bias = -0.0005
+  dir.shadow.normalBias = 0.02
   scene.add(dir)
   scene.add(dir.target)
 
   buildArena()
+  buildEnvironment()
   clock = new THREE.Clock()
   addEventListener('resize', onResize)
+}
+
+function buildEnvironment() {
+  // 用天空+地面生成 PBR 环境反射（金属/混凝土高光靠它）
+  try {
+    const pmrem = new THREE.PMREMGenerator(renderer)
+    const es = new THREE.Scene()
+    const skyM = new THREE.Mesh(new THREE.SphereGeometry(20, 24, 16), new THREE.MeshBasicMaterial({ map: TEX.sky, side: THREE.BackSide }))
+    es.add(skyM)
+    const groundM = new THREE.Mesh(new THREE.CircleGeometry(18, 24), new THREE.MeshBasicMaterial({ color: 0x5a4e3d }))
+    groundM.rotation.x = -Math.PI / 2; groundM.position.y = -1.2; es.add(groundM)
+    const sunM = new THREE.Mesh(new THREE.SphereGeometry(1.1, 12, 8), new THREE.MeshBasicMaterial({ color: new THREE.Color(0xfff2d8).multiplyScalar(6) }))
+    sunM.position.set(10, 9, 4.5); es.add(sunM)
+    const envRT = pmrem.fromScene(es, 0.02, 0.1, 100)
+    scene.environment = envRT.texture
+    pmrem.dispose()
+  } catch (e) { console.warn('环境反射生成失败', e) }
 }
 
 /* ============ 场景：程序化贴图（零外部资源）============ */
@@ -586,12 +618,13 @@ function hazardCanvas() {
 function skyCanvas() {
   const w = 512, h = 512, c = mkCanvas(w, h), x = c.getContext('2d')
   const g = x.createLinearGradient(0, 0, 0, h)
-  g.addColorStop(0.0, '#3d6ea5')
-  g.addColorStop(0.25, '#6f9ec6')
-  g.addColorStop(0.45, '#a8c4d8')
-  g.addColorStop(0.55, '#e6d8bd')
-  g.addColorStop(0.62, '#f0e2c4')
-  g.addColorStop(1.0, '#cbb894')
+  g.addColorStop(0.0, '#1f3550')
+  g.addColorStop(0.22, '#3d5c78')
+  g.addColorStop(0.42, '#7d94a6')
+  g.addColorStop(0.52, '#c8b594')
+  g.addColorStop(0.58, '#e8c795')
+  g.addColorStop(0.66, '#bca27d')
+  g.addColorStop(1.0, '#7d6c56')
   x.fillStyle = g; x.fillRect(0, 0, w, h)
   // 云：软边椭圆，横向循环绘制避免接缝
   for (let i = 0; i < 18; i++) {
@@ -599,8 +632,8 @@ function skyCanvas() {
     const rw = 40 + Math.random() * 90, rh = 10 + Math.random() * 20
     for (const ox of [-w, 0, w]) {
       const cg = x.createRadialGradient(0, 0, 0, 0, 0, 1)
-      cg.addColorStop(0, 'rgba(255,255,255,0.55)')
-      cg.addColorStop(0.6, 'rgba(255,250,240,0.28)')
+      cg.addColorStop(0, 'rgba(255,224,190,0.5)')
+      cg.addColorStop(0.6, 'rgba(255,225,195,0.24)')
       cg.addColorStop(1, 'rgba(255,250,240,0)')
       x.save()
       x.translate(cx + ox, cy)
@@ -677,8 +710,91 @@ function tex(name, rx, ry) {
   return TEX[key]
 }
 
+/* ============ PBR 贴图（ambientCG CC0 实拍材质，已压到 256~512px，共约 0.5MB）============ */
+const PBR = {}
+const PBR_ALIAS = {
+  concrete: 'concrete', ground: 'ground', brick: 'brick', wood: 'wood',
+  sandbag: 'fabric',
+  metal_red: 'corrRed', metal_blue: 'corrBlue', metal_orange: 'corrGray',
+  metal_green: 'corrGray', metal_gray: 'corrGray',
+  metal: 'metal', diamond: 'diamond',
+}
+const MAT_LOOK = {
+  concrete: { roughness: 1.0, metalness: 0.0 },
+  ground: { roughness: 0.95, metalness: 0.0 },
+  brick: { roughness: 1.0, metalness: 0.0 },
+  wood: { roughness: 0.95, metalness: 0.0 },
+  sandbag: { roughness: 1.0, metalness: 0.0, color: 0xc7b28c },
+  metal_red: { roughness: 0.85, metalness: 0.55, color: 0xbf8a84 },
+  metal_blue: { roughness: 0.85, metalness: 0.55, color: 0x8fb0c8 },
+  metal_orange: { roughness: 0.9, metalness: 0.35, color: 0xc07a2c },
+  metal_green: { roughness: 0.9, metalness: 0.35, color: 0x4e7252 },
+  metal_gray: { roughness: 0.85, metalness: 0.55 },
+  metal: { roughness: 0.55, metalness: 0.55 },
+  diamond: { roughness: 0.62, metalness: 0.5 },
+}
+
+async function loadPBR() {
+  const loader = new THREE.TextureLoader()
+  const files = ['concrete', 'ground', 'brick', 'wood', 'corrRed', 'corrBlue', 'corrGray', 'metal', 'fabric', 'diamond']
+  await Promise.all(files.map(async (key) => {
+    try {
+      const [c, n, r] = await Promise.all([
+        loader.loadAsync('./tex/' + key + '_color.jpg'),
+        loader.loadAsync('./tex/' + key + '_normal.jpg'),
+        loader.loadAsync('./tex/' + key + '_rough.jpg'),
+      ])
+      c.colorSpace = THREE.SRGBColorSpace
+      for (const t of [c, n, r]) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.needsUpdate = true }
+      n.colorSpace = THREE.NoColorSpace
+      r.colorSpace = THREE.NoColorSpace
+      PBR[key] = { color: c, normal: n, rough: r }
+    } catch (e) { console.warn('PBR 贴图加载失败: ' + key, e) }
+  }))
+}
+
+const TEXCLONE = {}
+function pbrTex(key, kind, rx, ry) {
+  const src = PBR[key] && PBR[key][kind]
+  if (!src) return null
+  if ((!rx || rx === 1) && (!ry || ry === 1)) return src
+  const ck = key + '_' + kind + '_' + rx + 'x' + ry
+  if (!TEXCLONE[ck]) {
+    const t = src.clone()
+    t.wrapS = t.wrapT = THREE.RepeatWrapping
+    t.repeat.set(rx || 1, ry || 1)
+    t.colorSpace = src.colorSpace
+    t.anisotropy = src.anisotropy
+    t.needsUpdate = true
+    TEXCLONE[ck] = t
+  }
+  return TEXCLONE[ck]
+}
+
 function L(name, rx, ry, opts) {
-  return new THREE.MeshLambertMaterial(Object.assign({ map: tex(name, rx, ry) }, opts || {}))
+  const key = PBR_ALIAS[name]
+  const p = key && PBR[key]
+  if (p) {
+    const look = MAT_LOOK[name] || {}
+    const m = new THREE.MeshStandardMaterial({
+      map: pbrTex(key, 'color', rx, ry),
+      normalMap: pbrTex(key, 'normal', rx, ry),
+      roughnessMap: pbrTex(key, 'rough', rx, ry),
+      roughness: look.roughness != null ? look.roughness : 1,
+      metalness: look.metalness != null ? look.metalness : 0,
+      color: look.color != null ? look.color : 0xffffff,
+      envMapIntensity: 1.0,
+    })
+    if (opts) {
+      // 注意：不能直接 Object.assign 覆盖 m.color（那会把 Color 对象换成数字，材质变黑）
+      const o = Object.assign({}, opts)
+      if (o.color != null) { m.color.set(o.color); delete o.color }
+      Object.assign(m, o)
+    }
+    return m
+  }
+  // 回退：旧的程序化 canvas 贴图（离线/加载失败时也能玩）
+  return new THREE.MeshStandardMaterial(Object.assign({ map: tex(name, rx, ry), roughness: 0.9, metalness: 0 }, opts || {}))
 }
 
 /* ============ 场景构建 ============ */
@@ -738,14 +854,14 @@ function buildArena() {
   const sunSprite = new THREE.Sprite(new THREE.SpriteMaterial({
     map: TEX.sun, transparent: true, opacity: 0.95, fog: false, depthWrite: false,
   }))
-  sunSprite.position.set(150, 190, 90)
-  sunSprite.scale.set(90, 90, 1)
+  sunSprite.position.set(170, 120, 70)
+  sunSprite.scale.set(80, 80, 1)
   scene.add(sunSprite)
 
   // ---- 地面 ----
   const ground = new THREE.Mesh(
     new THREE.PlaneGeometry(ARENA.w + 70, ARENA.d + 70),
-    L('ground', 16, 10)
+    L('ground', 48, 40)
   )
   ground.rotation.x = -Math.PI / 2
   ground.receiveShadow = true
@@ -756,10 +872,10 @@ function buildArena() {
   const halfW = ARENA.w / 2, halfD = ARENA.d / 2
   const wallH = 3.2, wallT = 0.45
   const mkWall = (w, d, x, z) => {
-    const rep = Math.max(2, Math.round(Math.max(w, d) / 2.4))
+    const rep = Math.max(2, Math.round(Math.max(w, d) / 1.4))
     addBox({ w, h: wallH, d, x, y: wallH / 2, z, mat: L('concrete', rep, 2), collide: false, solid: true })
     addBox({ w: w + (w > d ? 0 : 0.24), h: 0.16, d: d + (d > w ? 0 : 0.24), x, y: wallH + 0.08, z, mat: L('concrete', rep, 1, { color: 0xc2bcae }), collide: false, solid: false, cast: false })
-    addBox({ w: w + 0.14, h: 0.38, d: d + 0.14, x, y: 0.19, z, mat: new THREE.MeshLambertMaterial({ color: 0x6f6a60 }), collide: false, solid: false, cast: false })
+    addBox({ w: w + 0.14, h: 0.38, d: d + 0.14, x, y: 0.19, z, mat: new THREE.MeshStandardMaterial({ color: 0x6f6a60 }), collide: false, solid: false, cast: false })
   }
   mkWall(ARENA.w + 1.4, wallT, 0, -halfD - wallT / 2)
   mkWall(ARENA.w + 1.4, wallT, 0, halfD + wallT / 2)
@@ -780,8 +896,8 @@ function buildArena() {
   }
 
   // ---- 远景剪影 ----
-  const farMat = new THREE.MeshLambertMaterial({ color: 0x7f8892 })
-  const farMat2 = new THREE.MeshLambertMaterial({ color: 0x6f7a86 })
+  const farMat = new THREE.MeshStandardMaterial({ color: 0x7f8892 })
+  const farMat2 = new THREE.MeshStandardMaterial({ color: 0x6f7a86 })
   const far = [
     [-8, -54, 46, 11, 12, farMat], [52, -36, 22, 9, 18, farMat2],
     [-60, 8, 10, 12, 40, farMat2], [48, 42, 34, 10, 10, farMat],
@@ -795,12 +911,12 @@ function buildArena() {
   }
   // 水塔
   const wt = new THREE.Group()
-  const steel = new THREE.MeshLambertMaterial({ color: 0x5d6670 })
+  const steel = new THREE.MeshStandardMaterial({ color: 0x5d6670 })
   for (const [lx, lz] of [[-2.2, -2.2], [2.2, -2.2], [-2.2, 2.2], [2.2, 2.2]]) {
     const leg = new THREE.Mesh(new THREE.BoxGeometry(0.35, 12, 0.35), steel)
     leg.position.set(lx, 6, lz); wt.add(leg)
   }
-  const tank = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 3.2, 4.4, 16), new THREE.MeshLambertMaterial({ color: 0x8b6b4a }))
+  const tank = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 3.2, 4.4, 16), new THREE.MeshStandardMaterial({ color: 0x8b6b4a }))
   tank.position.y = 14.2; wt.add(tank)
   const roof = new THREE.Mesh(new THREE.ConeGeometry(3.5, 1.6, 16), steel)
   roof.position.y = 17.2; wt.add(roof)
@@ -897,12 +1013,12 @@ function buildBuilding() {
     addBox({ w: t, h: H, d: hd - 1, x, y: H / 2, z: (hd + 1) / 2, mat: wallMat, collide: true })
   }
   // 角柱
-  const post = new THREE.MeshLambertMaterial({ color: 0x8f8b80 })
+  const post = new THREE.MeshStandardMaterial({ color: 0x8f8b80 })
   for (const sx of [-hw, hw]) for (const sz of [-hd, hd]) {
     addBox({ w: 0.5, h: H + 0.12, d: 0.5, x: sx, y: (H + 0.12) / 2, z: sz, mat: post, collide: false, solid: true })
   }
   // 门框 / 窗框
-  const frameMat = new THREE.MeshLambertMaterial({ color: 0x30363d })
+  const frameMat = new THREE.MeshStandardMaterial({ color: 0x30363d })
   for (const z of [-hd, hd]) {
     addBox({ w: 0.14, h: 2.5, d: 0.46, x: -1.07, y: 1.25, z, mat: frameMat, collide: false, solid: false })
     addBox({ w: 0.14, h: 2.5, d: 0.46, x: 1.07, y: 1.25, z, mat: frameMat, collide: false, solid: false })
@@ -924,9 +1040,9 @@ function buildBuilding() {
   addBox({ w: 0.18, h: 0.35, d: hd * 2 + 1.0, x: -(hw + 0.41), y: H + 0.45, z: 0, mat: parMat, collide: false, solid: true })
   addBox({ w: 0.18, h: 0.35, d: hd * 2 + 1.0, x: (hw + 0.41), y: H + 0.45, z: 0, mat: parMat, collide: false, solid: true })
   // 屋顶设备
-  addBox({ w: 1.7, h: 0.9, d: 1.2, x: -3.4, y: H + 0.28 + 0.45, z: -1.5, mat: new THREE.MeshLambertMaterial({ color: 0x8a9299 }), collide: false, solid: true })
-  addBox({ w: 0.9, h: 0.08, d: 0.7, x: -3.4, y: H + 0.28 + 0.94, z: -1.5, mat: new THREE.MeshLambertMaterial({ color: 0x4a5157 }), collide: false, solid: false })
-  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 2.6, 6), new THREE.MeshLambertMaterial({ color: 0x30363d }))
+  addBox({ w: 1.7, h: 0.9, d: 1.2, x: -3.4, y: H + 0.28 + 0.45, z: -1.5, mat: new THREE.MeshStandardMaterial({ color: 0x8a9299 }), collide: false, solid: true })
+  addBox({ w: 0.9, h: 0.08, d: 0.7, x: -3.4, y: H + 0.28 + 0.94, z: -1.5, mat: new THREE.MeshStandardMaterial({ color: 0x4a5157 }), collide: false, solid: false })
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 2.6, 6), new THREE.MeshStandardMaterial({ color: 0x30363d }))
   pole.position.set(4.2, H + 0.28 + 1.3, 2.2); pole.castShadow = true; scene.add(pole)
   const tip = new THREE.Mesh(new THREE.SphereGeometry(0.12, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff4433 }))
   tip.position.set(4.2, H + 0.28 + 2.62, 2.2); scene.add(tip)
@@ -940,6 +1056,21 @@ function buildBuilding() {
   // 室内掩体箱
   buildCrate(3.7, -2.1, 1.1, 0)
   buildCrate(-3.7, 2.1, 1.1, 0)
+  // 外立面细节：落水管、线管、空调外机、配电箱
+  const pipeMat = new THREE.MeshStandardMaterial({ color: 0x3a3f44, roughness: 0.6, metalness: 0.5 })
+  const drain = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 2.9, 8), pipeMat)
+  drain.position.set(hw + 0.55, 1.5, hd - 0.4); drain.castShadow = true; scene.add(drain)
+  addBox({ w: 11.6, h: 0.05, d: 0.05, x: 0, y: 2.72, z: hd + 0.2, mat: pipeMat, collide: false, solid: false, cast: false })
+  addBox({ w: 0.05, h: 0.05, d: 6.8, x: hw + 0.2, y: 2.72, z: 0, mat: pipeMat, collide: false, solid: false, cast: false })
+  // 空调外机（挂南墙）
+  addBox({ w: 1.15, h: 0.8, d: 0.42, x: -4.3, y: 2.25, z: hd + 0.4, mat: new THREE.MeshStandardMaterial({ color: 0x9aa0a4, roughness: 0.6, metalness: 0.4 }), collide: false, solid: true })
+  addBox({ w: 0.85, h: 0.55, d: 0.02, x: -4.3, y: 2.25, z: hd + 0.62, mat: new THREE.MeshStandardMaterial({ color: 0x2d3236, roughness: 0.8, metalness: 0.3 }), collide: false, solid: false, cast: false })
+  for (let i = 0; i < 5; i++) addBox({ w: 0.8, h: 0.025, d: 0.02, x: -4.3, y: 2.02 + i * 0.11, z: hd + 0.64, mat: new THREE.MeshStandardMaterial({ color: 0x14181b, roughness: 0.9 }), collide: false, solid: false, cast: false })
+  // 配电箱（北墙）
+  addBox({ w: 0.55, h: 0.7, d: 0.18, x: 4.4, y: 1.8, z: -hd - 0.27, mat: new THREE.MeshStandardMaterial({ color: 0x5d646a, roughness: 0.55, metalness: 0.5 }), collide: false, solid: true })
+  // 窗台下的散热格栅（装饰）
+  addBox({ w: 0.04, h: 0.5, d: 1.4, x: -hw - 0.2, y: 1.1, z: 2.3, mat: new THREE.MeshStandardMaterial({ color: 0x3a3f44, roughness: 0.7, metalness: 0.4 }), collide: false, solid: false, cast: false })
+
   // 墙上的标识
   addWallSign(signCanvas('A-07'), 2.6, 0.65, -3.6, 2.45, hd + 0.2, 0)
   addWallSign(signCanvas('A-07'), 2.6, 0.65, 3.6, 2.45, -hd - 0.2, Math.PI)
@@ -949,12 +1080,13 @@ function buildContainer(x, z, len, axis, colorKey) {
   const cross = 2.4, h = 2.6
   const alongX = axis === 'x'
   const w = alongX ? len : cross, d = alongX ? cross : len
+  const CONT_TINT = { red: 0xffffff, blue: 0xffffff, orange: 0xffffff, green: 0xffffff, gray: 0xffffff }
   addBox({
     w, h, d, x, y: h / 2, z,
-    mat: new THREE.MeshLambertMaterial({ map: tex('metal_' + colorKey, alongX ? Math.max(1, len / 2.4) : 1, 1) }),
+    mat: L('metal_' + colorKey, Math.max(1, Math.round(len / 1.2)), 2, { color: CONT_TINT[colorKey] || 0xffffff }),
     collide: true, solid: true,
   })
-  const frameMat = new THREE.MeshLambertMaterial({ color: 0x2f3338 })
+  const frameMat = new THREE.MeshStandardMaterial({ color: 0x2f3338 })
   const hx = w / 2 - 0.09, hz = d / 2 - 0.09
   for (const sx of [-hx, hx]) for (const sz of [-hz, hz]) {
     addBox({ w: 0.16, h: h + 0.06, d: 0.16, x: x + sx, y: h / 2, z: z + sz, mat: frameMat, collide: false, solid: true })
@@ -995,7 +1127,7 @@ function buildBarrier(x, z, axis, len) {
     w: alongX ? len : 0.3, h: 0.72, d: alongX ? 0.3 : len,
     x, y: 0.74, z, mat: conc, collide: false, solid: true,
   })
-  const hm = new THREE.MeshLambertMaterial({ map: tex('hazard', Math.max(1, Math.round(len / 1.2)), 1) })
+  const hm = new THREE.MeshStandardMaterial({ map: tex('hazard', Math.max(1, Math.round(len / 1.2)), 1), roughness: 0.7, metalness: 0.1 })
   if (alongX) addBox({ w: len - 0.12, h: 0.2, d: 0.34, x, y: 0.78, z, mat: hm, collide: false, solid: false, cast: false })
   else addBox({ w: 0.34, h: 0.2, d: len - 0.12, x, y: 0.78, z, mat: hm, collide: false, solid: false, cast: false })
   colliders.push({ x, y: 0.55, z, w: alongX ? len : 0.62, h: 1.1, d: alongX ? 0.62 : len })
@@ -1030,7 +1162,8 @@ function buildSandbags(x, z, axis, len, rows) {
 
 function buildBarrel(x, z, colorKey) {
   const r = 0.34, h = 1.1
-  const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 12), new THREE.MeshLambertMaterial({ map: tex('metal_' + colorKey, 1, 1) }))
+  const BTINT = { red: 0x8a2f26, blue: 0x2b4f6e, gray: 0x596066, green: 0x3c5742, orange: 0x9a6a2c }
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 14), L('metal', 1, 1, { color: BTINT[colorKey] || 0x596066, roughness: 0.42, metalness: 0.72 }))
   m.position.set(x, h / 2, z)
   m.castShadow = true; m.receiveShadow = true
   m.userData.solid = true
@@ -1039,7 +1172,7 @@ function buildBarrel(x, z, colorKey) {
 }
 
 function buildLamp(x, z) {
-  const mat = new THREE.MeshLambertMaterial({ color: 0x3a4046 })
+  const mat = new THREE.MeshStandardMaterial({ color: 0x3a4046 })
   const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 6.2, 8), mat)
   pole.position.set(x, 3.1, z); pole.castShadow = true; scene.add(pole)
   const dir = Math.sign(x) || 1
@@ -1053,10 +1186,10 @@ function buildLamp(x, z) {
 /* ============ 玩家 ============ */
 function makeAvatar(color) {
   const g = new THREE.Group()
-  const uniform = new THREE.MeshLambertMaterial({ color: 0x30404f })
-  const dark = new THREE.MeshLambertMaterial({ color: 0x1b222b })
-  const vestMat = new THREE.MeshLambertMaterial({ color: 0xe8741c })
-  const skin = new THREE.MeshLambertMaterial({ color: 0xc9a07a })
+  const uniform = new THREE.MeshStandardMaterial({ color: 0x2c3238, roughness: 0.9, metalness: 0.05 })
+  const dark = new THREE.MeshStandardMaterial({ color: 0x15191d, roughness: 0.85, metalness: 0.1 })
+  const vestMat = new THREE.MeshStandardMaterial({ color: 0x6b5d45, roughness: 0.95, metalness: 0 })
+  const skin = new THREE.MeshStandardMaterial({ color: 0xb58e6c, roughness: 0.8, metalness: 0 })
 
   // 腿
   for (const sx of [-0.16, 0.16]) {
@@ -1088,71 +1221,130 @@ function makeAvatar(color) {
 }
 
 /* ============ 第一人称枪模型（挂在相机上）============ */
-let vmGun = null, vmFlash = null, vmKick = 0, vmBob = 0
+let vmGun = null, vmFlash = null, vmKick = 0, vmBob = 0, vmStockParts = []
 
 function buildViewModel() {
   vmGun = new THREE.Group()
 
-  const metal = new THREE.MeshLambertMaterial({ color: 0x39424e })
-  const dark = new THREE.MeshLambertMaterial({ color: 0x1f2730 })
-  const accent = new THREE.MeshBasicMaterial({ color: 0x58a6ff })
+  // 枪械材质（PBR 金属 + 聚合物）
+  const gunMetal = new THREE.MeshStandardMaterial({ color: 0x23262b, roughness: 0.42, metalness: 0.85 })
+  const plateMetal = new THREE.MeshStandardMaterial({ color: 0x3b4046, roughness: 0.5, metalness: 0.75 })
+  const polymer = new THREE.MeshStandardMaterial({ color: 0x191b1e, roughness: 0.82, metalness: 0.05 })
+  const tanPoly = new THREE.MeshStandardMaterial({ color: 0x5e5544, roughness: 0.88, metalness: 0.04 })
+  const glove = new THREE.MeshStandardMaterial({ color: 0x2a2925, roughness: 0.92, metalness: 0.02 })
+  const sleeve = new THREE.MeshStandardMaterial({ color: 0x3a4030, roughness: 0.96, metalness: 0.0 })
+  const dotMat = new THREE.MeshBasicMaterial({ color: 0xff3b30, depthTest: false })
+  const glassMat = new THREE.MeshBasicMaterial({ color: 0x6fa8c8, transparent: true, opacity: 0.16, depthWrite: false })
 
-  // 机匣
-  const body = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.11, 0.42), metal)
-  body.position.set(0, -0.04, -0.24)
-  vmGun.add(body)
-  // 枪管
-  const barrel = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.045, 0.34), dark)
-  barrel.position.set(0, 0.01, -0.55)
-  vmGun.add(barrel)
-  // 握把（右下倾斜）
-  const grip = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.14, 0.08), dark)
-  grip.position.set(0, -0.14, -0.08)
-  grip.rotation.x = 0.28
-  vmGun.add(grip)
-  // 弹匣
-  const mag = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.13, 0.07), dark)
-  mag.position.set(0, -0.15, -0.2)
-  mag.rotation.x = -0.14
-  vmGun.add(mag)
-  // 准星
-  const sight = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.05, 0.012), accent)
-  sight.position.set(0, 0.075, -0.46)
-  vmGun.add(sight)
+  const add = (geo, mat, x, y, z, rx, ry, rz) => {
+    const m = new THREE.Mesh(geo, mat)
+    m.position.set(x, y, z)
+    if (rx) m.rotation.x = rx
+    if (ry) m.rotation.y = ry
+    if (rz) m.rotation.z = rz
+    vmGun.add(m)
+    return m
+  }
+  const B = (w, h, d) => new THREE.BoxGeometry(w, h, d)
+  const C = (r1, r2, h, seg) => new THREE.CylinderGeometry(r1, r2, h, seg || 10)
+
+  // 机匣：上 / 下
+  add(B(0.07, 0.075, 0.30), gunMetal, 0, -0.075, -0.10)
+  add(B(0.065, 0.07, 0.26), plateMetal, 0, -0.145, -0.06)
+  // 抛壳口 + 拉机柄
+  add(B(0.002, 0.028, 0.06), polymer, 0.036, -0.07, -0.08)
+  add(B(0.062, 0.018, 0.03), gunMetal, 0, -0.055, 0.035)
+  // 护木（沙色聚合物）+ 顶部导轨齿
+  add(B(0.062, 0.07, 0.34), tanPoly, 0, -0.07, -0.42)
+  for (let i = 0; i < 7; i++) add(B(0.045, 0.012, 0.022), gunMetal, 0, -0.028, -0.27 - i * 0.05)
+  // 枪管 + 枪口制退器
+  add(C(0.011, 0.011, 0.26, 10), gunMetal, 0, -0.065, -0.70, Math.PI / 2)
+  add(C(0.022, 0.02, 0.085, 12), gunMetal, 0, -0.065, -0.85, Math.PI / 2)
+  // 枪托（机瞄时隐藏，避免枪托贴脸挡视野）
+  vmStockParts.push(add(B(0.055, 0.095, 0.22), polymer, 0, -0.10, 0.16))
+  vmStockParts.push(add(B(0.05, 0.028, 0.18), tanPoly, 0, -0.045, 0.15))
+  vmStockParts.push(add(B(0.065, 0.115, 0.028), polymer, 0, -0.092, 0.278))
+  // 握把
+  add(B(0.045, 0.125, 0.06), polymer, 0, -0.20, -0.02, 0.35)
+  add(B(0.035, 0.008, 0.085), gunMetal, 0, -0.182, -0.058)
+  // 弹匣（略微前倾）
+  add(B(0.042, 0.20, 0.08), polymer, 0, -0.265, -0.11, 0.12)
+  add(B(0.046, 0.03, 0.085), tanPoly, 0, -0.36, -0.10, 0.12)
+  // 红点瞄具：底座 + 两侧立柱 + 顶梁 + 镜片 + 红点
+  add(B(0.05, 0.022, 0.09), gunMetal, 0, -0.026, -0.17)
+  add(B(0.008, 0.052, 0.032), gunMetal, -0.026, 0.006, -0.17)
+  add(B(0.008, 0.052, 0.032), gunMetal, 0.026, 0.006, -0.17)
+  add(B(0.06, 0.008, 0.032), gunMetal, 0, 0.034, -0.17)
+  add(B(0.044, 0.038, 0.002), glassMat, 0, 0.004, -0.17)
+  const dot = add(new THREE.SphereGeometry(0.0028, 8, 6), dotMat, 0, 0.004, -0.166)
+  dot.renderOrder = 999
+  // 前准星
+  add(B(0.01, 0.032, 0.01), gunMetal, 0, -0.026, -0.585)
+  // 双手（手套 + 前臂）
+  add(B(0.08, 0.09, 0.095), glove, 0.012, -0.19, -0.02, 0.3)
+  add(B(0.072, 0.072, 0.24), sleeve, 0.06, -0.25, 0.11, 0.55)
+  add(B(0.085, 0.072, 0.105), glove, -0.004, -0.105, -0.43)
+  add(B(0.072, 0.072, 0.28), sleeve, -0.07, -0.175, -0.30, 0.5, 0, 0.55)
 
   // 枪口火焰（默认隐藏）
   vmFlash = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.18, 0.18),
-    new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0, depthWrite: false })
+    new THREE.PlaneGeometry(0.26, 0.26),
+    new THREE.MeshBasicMaterial({ color: 0xffc56a, transparent: true, opacity: 0, depthWrite: false, depthTest: false })
   )
-  vmFlash.position.set(0, 0.01, -0.74)
+  vmFlash.position.set(0, -0.065, -0.93)
+  vmFlash.renderOrder = 998
   vmGun.add(vmFlash)
 
-  // 放到右下角，稍微向内侧转
-  vmGun.position.set(0.20, -0.20, -0.42)
-  vmGun.rotation.set(0, -0.06, 0)
+  vmGun.traverse(o => { if (o.isMesh) { o.castShadow = false; o.receiveShadow = false } })
+  vmGun.position.set(0.17, -0.16, -0.40)
   camera.add(vmGun)
   scene.add(camera)          // 相机加进场景才会渲染它的子物体
 }
 
+let ads = false
+const VM_HIP = { x: 0.17, y: -0.16, z: -0.40 }
+const VM_ADS = { x: 0.0, y: -0.004, z: -0.46 }
+
 function updateViewModel(dt) {
   if (!vmGun) return
-  // 开火后座：枪往后退一点再弹回
-  vmKick = Math.max(0, vmKick - dt * 6)
-  const kick = Math.sin(vmKick * Math.PI) * 0.05
-  vmGun.position.z = -0.42 + kick
-  vmGun.rotation.x = kick * 1.4
+  // 机瞄：视角拉近 + 枪居中
+  const targetFov = ads ? 50 : 72
+  if (Math.abs(camera.fov - targetFov) > 0.05) {
+    camera.fov += (targetFov - camera.fov) * Math.min(1, dt * 14)
+    camera.updateProjectionMatrix()
+  }
+  for (const m of vmStockParts) m.visible = !ads
+  const base = ads ? VM_ADS : VM_HIP
+  const k = Math.min(1, dt * 15)
+  let px = vmGun.position.x + (base.x - vmGun.position.x) * k
+  let py = vmGun.position.y + (base.y - vmGun.position.y) * k
+  let pz = vmGun.position.z + (base.z - vmGun.position.z) * k
 
-  // 走动晃动（轻微）
+  // 开火后座
+  vmKick = Math.max(0, vmKick - dt * 6)
+  const kick = Math.sin(vmKick * Math.PI) * (ads ? 0.035 : 0.05)
+  pz += kick
+  let rx = kick * 1.4
+
+  // 走动晃动
   if (me && me.onGround && (keys.KeyW || keys.KeyS || keys.KeyA || keys.KeyD)) {
-    vmBob += dt * 9
-    vmGun.position.x = 0.20 + Math.sin(vmBob) * 0.008
-    vmGun.position.y = -0.20 + Math.abs(Math.cos(vmBob)) * 0.006
+    vmBob += dt * (keys.ShiftLeft ? 12 : 9)
+    const amp = ads ? 0.003 : 0.008
+    px += Math.sin(vmBob) * amp
+    py += Math.abs(Math.cos(vmBob)) * amp * 0.8
   } else {
     vmBob = 0
-    vmGun.position.x += (0.20 - vmGun.position.x) * 0.2
-    vmGun.position.y += (-0.20 - vmGun.position.y) * 0.2
   }
+
+  // 换弹：枪往左下压一点
+  let rz = 0
+  if (me && me.reloading) {
+    const p = Math.min(1, (me.reloadAt - now()) / 600)
+    py -= 0.07; rz = 0.35; rx += 0.25
+  }
+
+  vmGun.position.set(px, py, pz)
+  vmGun.rotation.set(rx, ads ? 0 : -0.05, rz)
 
   // 枪口火焰快速淡出
   if (vmFlash && vmFlash.material.opacity > 0) {
@@ -1181,20 +1373,24 @@ function bindInput() {
   addEventListener('keyup', e => { keys[e.code] = false })
   addEventListener('mousemove', e => {
     if (!locked) return
-    yaw -= e.movementX * 0.0022
-    pitch -= e.movementY * 0.0022
+    const sens = ads ? 0.0014 : 0.0022
+    yaw -= e.movementX * sens
+    pitch -= e.movementY * sens
     pitch = clamp(pitch, -Math.PI / 2 + .05, Math.PI / 2 - .05)
   })
   // 连发：按下开始，松开停止；真正的开火节奏由 loop 按射速控制
   addEventListener('mousedown', e => {
     if (e.button === 0) { firing = true; if (locked) tryFire() }
+    if (e.button === 2) ads = true
   })
   addEventListener('mouseup', e => {
     if (e.button === 0) firing = false
+    if (e.button === 2) ads = false
   })
+  addEventListener('contextmenu', e => e.preventDefault())
   // 失焦/解锁时一定要停火，否则会"粘住"
-  addEventListener('blur', () => { firing = false })
-  document.addEventListener('pointerlockchange', () => { if (!document.pointerLockElement) firing = false })
+  addEventListener('blur', () => { firing = false; ads = false })
+  document.addEventListener('pointerlockchange', () => { if (!document.pointerLockElement) { firing = false; ads = false } })
   $('#c').addEventListener('click', () => { if (running && !locked) doLock() })
   document.addEventListener('pointerlockchange', () => {
     locked = document.pointerLockElement === $('#c')
@@ -1327,15 +1523,15 @@ let targetHits = 0, targetBest = 0
 function spawnTarget(x, z, y) {
   const yy = y ?? 1.2
   // 靶板：正面/背面用环形靶贴图，侧面深色
-  const face = new THREE.MeshLambertMaterial({ map: tex('target') })
-  const side = new THREE.MeshLambertMaterial({ color: 0x3b3630 })
+  const face = new THREE.MeshStandardMaterial({ map: tex('target'), roughness: 0.85, metalness: 0 })
+  const side = new THREE.MeshStandardMaterial({ color: 0x3b3630 })
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.9, 0.12), [side, side, side, side, face, face])
   mesh.position.set(x, yy, z)
   mesh.castShadow = true; mesh.receiveShadow = true
   scene.add(mesh)
 
   // 支架：立杆 + 底座
-  const standMat = new THREE.MeshLambertMaterial({ color: 0x4a4f55 })
+  const standMat = new THREE.MeshStandardMaterial({ color: 0x4a4f55 })
   const stand = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, yy, 6), standMat)
   stand.position.set(x, yy / 2, z); stand.castShadow = true; scene.add(stand)
   const base = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.08, 0.6), standMat)
@@ -1421,7 +1617,7 @@ function tryFire() {
 
   // 射线：从眼睛沿视线方向，附加随机散布（连发时逐渐扩散）
   const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion)
-  const spread = WEAPON.spread * (1 + Math.min(me.spray, 6) * 0.5)
+  const spread = WEAPON.spread * (1 + Math.min(me.spray, 6) * 0.5) * (ads ? 0.45 : 1)
   dir.x += (Math.random() - 0.5) * spread
   dir.y += (Math.random() - 0.5) * spread
   dir.normalize()
@@ -1946,7 +2142,7 @@ function showBlocker(reason) {
     </div>`
 }
 
-function boot() {
+async function boot() {
   // 能力门禁：crypto.subtle 只在安全上下文（HTTPS / localhost）可用
   // 缺失时 Trystero 无法生成身份，建房会抛 crypto.subtle.generateKey undefined
   const secure = window.isSecureContext
@@ -1957,6 +2153,9 @@ function boot() {
       : '当前浏览器没有开放加密接口 crypto.subtle<br>常见于 App 内置浏览器 / 无痕模式 / 老版本 WebView')
     return
   }
+
+  // 先加载 PBR 贴图（可失败，失败退回程序化贴图）
+  try { await loadPBR() } catch (e) { console.warn('PBR 加载异常', e) }
 
   initScene()
   collectWalls()
@@ -2045,6 +2244,10 @@ window.__game = {
   get weapon() { return WEAPON },
   damageAt,
   getYaw() { return yaw },
+  setAds(v) { ads = !!v },
+  get ads() { return ads },
+  getFov() { return camera ? camera.fov : 0 },
+  extendRound(ms) { if (roundActive) roundEndsAt = now() + ms },
   // 物理测试钩子
   setY(y) { if (me) me.pos.y = y },
   setVy(v) { if (me) me.vy = v },
