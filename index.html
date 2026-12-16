@@ -343,7 +343,7 @@ function initScene() {
 
   // PBR 贴图各向异性
   const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy())
-  for (const k in PBR) for (const kind of ['color', 'normal', 'rough']) {
+  for (const k in PBR) for (const kind of ['color', 'normal']) {
     const t = PBR[k][kind]
     if (t) { t.anisotropy = maxAniso; t.needsUpdate = true }
   }
@@ -717,38 +717,36 @@ const PBR_ALIAS = {
   sandbag: 'fabric',
   metal_red: 'corrRed', metal_blue: 'corrBlue', metal_orange: 'corrGray',
   metal_green: 'corrGray', metal_gray: 'corrGray',
-  metal: 'metal', diamond: 'diamond',
 }
+// 注意：法线贴图按「几何法线」修正，所有颜色共用灰铁皮的法线（波纹方向一致）
+const NORMAL_KEY = { corrRed: 'corrGray', corrBlue: 'corrGray' }
 const MAT_LOOK = {
-  concrete: { roughness: 1.0, metalness: 0.0 },
-  ground: { roughness: 0.95, metalness: 0.0 },
-  brick: { roughness: 1.0, metalness: 0.0 },
-  wood: { roughness: 0.95, metalness: 0.0 },
-  sandbag: { roughness: 1.0, metalness: 0.0, color: 0xc7b28c },
-  metal_red: { roughness: 0.85, metalness: 0.55, color: 0xbf8a84 },
-  metal_blue: { roughness: 0.85, metalness: 0.55, color: 0x8fb0c8 },
-  metal_orange: { roughness: 0.9, metalness: 0.35, color: 0xc07a2c },
-  metal_green: { roughness: 0.9, metalness: 0.35, color: 0x4e7252 },
-  metal_gray: { roughness: 0.85, metalness: 0.55 },
-  metal: { roughness: 0.55, metalness: 0.55 },
-  diamond: { roughness: 0.62, metalness: 0.5 },
+  concrete: { roughness: 0.92, metalness: 0.0 },
+  ground: { roughness: 0.9, metalness: 0.0 },
+  brick: { roughness: 0.94, metalness: 0.0 },
+  wood: { roughness: 0.85, metalness: 0.0 },
+  sandbag: { roughness: 0.96, metalness: 0.0, color: 0xc7b28c },
+  metal_red: { roughness: 0.62, metalness: 0.45, color: 0xbf8a84 },
+  metal_blue: { roughness: 0.62, metalness: 0.45, color: 0x8fb0c8 },
+  metal_orange: { roughness: 0.62, metalness: 0.35, color: 0xc07a2c },
+  metal_green: { roughness: 0.62, metalness: 0.35, color: 0x4e7252 },
+  metal_gray: { roughness: 0.62, metalness: 0.45 },
 }
 
 async function loadPBR() {
   const loader = new THREE.TextureLoader()
-  const files = ['concrete', 'ground', 'brick', 'wood', 'corrRed', 'corrBlue', 'corrGray', 'metal', 'fabric', 'diamond']
+  const files = ['concrete', 'ground', 'brick', 'wood', 'corrGray', 'corrRed', 'corrBlue', 'fabric']
   await Promise.all(files.map(async (key) => {
     try {
-      const [c, n, r] = await Promise.all([
-        loader.loadAsync('./tex/' + key + '_color.jpg'),
-        loader.loadAsync('./tex/' + key + '_normal.jpg'),
-        loader.loadAsync('./tex/' + key + '_rough.jpg'),
-      ])
+      const wantNormal = key !== 'corrRed' && key !== 'corrBlue'
+      const jobs = [loader.loadAsync('./tex/' + key + '_color.jpg')]
+      if (wantNormal) jobs.push(loader.loadAsync('./tex/' + key + '_normal.jpg'))
+      const res = await Promise.all(jobs)
+      const c = res[0], n = res[1] || null
       c.colorSpace = THREE.SRGBColorSpace
-      for (const t of [c, n, r]) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.needsUpdate = true }
-      n.colorSpace = THREE.NoColorSpace
-      r.colorSpace = THREE.NoColorSpace
-      PBR[key] = { color: c, normal: n, rough: r }
+      c.wrapS = c.wrapT = THREE.RepeatWrapping; c.needsUpdate = true
+      if (n) { n.colorSpace = THREE.NoColorSpace; n.wrapS = n.wrapT = THREE.RepeatWrapping; n.needsUpdate = true }
+      PBR[key] = { color: c, normal: n }
     } catch (e) { console.warn('PBR 贴图加载失败: ' + key, e) }
   }))
 }
@@ -776,10 +774,10 @@ function L(name, rx, ry, opts) {
   const p = key && PBR[key]
   if (p) {
     const look = MAT_LOOK[name] || {}
+    const nk = NORMAL_KEY[key] || key
     const m = new THREE.MeshStandardMaterial({
       map: pbrTex(key, 'color', rx, ry),
-      normalMap: pbrTex(key, 'normal', rx, ry),
-      roughnessMap: pbrTex(key, 'rough', rx, ry),
+      normalMap: pbrTex(nk, 'normal', rx, ry),
       roughness: look.roughness != null ? look.roughness : 1,
       metalness: look.metalness != null ? look.metalness : 0,
       color: look.color != null ? look.color : 0xffffff,
@@ -1163,7 +1161,7 @@ function buildSandbags(x, z, axis, len, rows) {
 function buildBarrel(x, z, colorKey) {
   const r = 0.34, h = 1.1
   const BTINT = { red: 0x8a2f26, blue: 0x2b4f6e, gray: 0x596066, green: 0x3c5742, orange: 0x9a6a2c }
-  const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 14), L('metal', 1, 1, { color: BTINT[colorKey] || 0x596066, roughness: 0.42, metalness: 0.72 }))
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 14), new THREE.MeshStandardMaterial({ color: BTINT[colorKey] || 0x596066, roughness: 0.45, metalness: 0.55 }))
   m.position.set(x, h / 2, z)
   m.castShadow = true; m.receiveShadow = true
   m.userData.solid = true
