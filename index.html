@@ -329,101 +329,761 @@ function feed(html) {
 
 /* ============ 3D 场景 ============ */
 function initScene() {
-  renderer = new THREE.WebGLRenderer({ canvas: $('#c'), antialias: false, powerPreference: 'high-performance' })
+  renderer = new THREE.WebGLRenderer({ canvas: $('#c'), antialias: true, powerPreference: 'high-performance' })
   renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
   renderer.setSize(innerWidth, innerHeight)
-  renderer.shadowMap.enabled = false
+  renderer.shadowMap.enabled = true
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap
 
   scene = new THREE.Scene()
-  scene.background = new THREE.Color(0x0d1117)
-  scene.fog = new THREE.Fog(0x0d1117, 30, 85)
+  scene.background = new THREE.Color(0x9fbdd8)
+  scene.fog = new THREE.Fog(0xe0d3b8, 55, 190)
 
-  camera = new THREE.PerspectiveCamera(75, innerWidth / innerHeight, 0.05, 300)
+  camera = new THREE.PerspectiveCamera(75, innerWidth / innerHeight, 0.05, 500)
   camera.rotation.order = 'YXZ'
 
-  // 光照：便宜的一盏方向光 + 环境光
-  scene.add(new THREE.HemisphereLight(0x88aaff, 0x223344, 1.1))
-  const dir = new THREE.DirectionalLight(0xffffff, 0.7)
-  dir.position.set(20, 40, 15)
+  // 天光 + 太阳（带阴影）
+  scene.add(new THREE.HemisphereLight(0xbfd8ff, 0x7a6f5a, 1.1))
+  const dir = new THREE.DirectionalLight(0xfff1d6, 2.35)
+  dir.position.set(26, 38, 16)
+  dir.castShadow = true
+  dir.shadow.mapSize.set(1024, 1024)
+  dir.shadow.camera.left = -42
+  dir.shadow.camera.right = 42
+  dir.shadow.camera.top = 30
+  dir.shadow.camera.bottom = -30
+  dir.shadow.camera.near = 1
+  dir.shadow.camera.far = 120
+  dir.shadow.bias = -0.0006
   scene.add(dir)
+  scene.add(dir.target)
 
   buildArena()
   clock = new THREE.Clock()
   addEventListener('resize', onResize)
 }
 
-function buildArena() {
-  // 地面
-  const floorGeo = new THREE.PlaneGeometry(ARENA.w, ARENA.d, 1, 1)
-  const floor = new THREE.Mesh(floorGeo, new THREE.MeshLambertMaterial({ color: 0x1a212b }))
-  floor.rotation.x = -Math.PI / 2
-  scene.add(floor)
+/* ============ 场景：程序化贴图（零外部资源）============ */
+const TEX = {}
 
-  // 网格线（帮助判断距离）—— 用细长盒子拼，避免纹理
-  const lineMat = new THREE.MeshBasicMaterial({ color: 0x2a3441 })
-  for (let x = -ARENA.w / 2; x <= ARENA.w / 2; x += 5) {
-    const g = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.02, ARENA.d), lineMat)
-    g.position.set(x, 0.011, 0)
-    scene.add(g)
-  }
-  for (let z = -ARENA.d / 2; z <= ARENA.d / 2; z += 5) {
-    const g = new THREE.Mesh(new THREE.BoxGeometry(ARENA.w, 0.02, 0.06), lineMat)
-    g.position.set(0, 0.011, z)
-    scene.add(g)
-  }
+function mkCanvas(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return c }
 
-  // 外墙（低矮，能看见外面但走不出去）
-  const wallMat = new THREE.MeshLambertMaterial({ color: 0x2d3748 })
-  const walls = [
-    [ARENA.w + 1, 3, 1, 0, 1.5, -ARENA.d / 2 - .5],
-    [ARENA.w + 1, 3, 1, 0, 1.5, ARENA.d / 2 + .5],
-    [1, 3, ARENA.d + 1, -ARENA.w / 2 - .5, 1.5, 0],
-    [1, 3, ARENA.d + 1, ARENA.w / 2 + .5, 1.5, 0],
-  ]
-  for (const [w, h, d, x, y, z] of walls) {
-    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), wallMat)
-    m.position.set(x, y, z); scene.add(m)
-  }
-
-  // 掩体：12-16 个盒子，对称分布
-  const coverMat = new THREE.MeshLambertMaterial({ color: 0x39424e })
-  const covers = [
-    [6, 2.2, 2, -20, 1.1, -10], [6, 2.2, 2, 20, 1.1, 10],
-    [2, 3, 8, -25, 1.5, 8], [2, 3, 8, 25, 1.5, -8],
-    [4, 1.6, 4, -12, .8, 14], [4, 1.6, 4, 12, .8, -14],
-    [3, 2.6, 3, 0, 1.3, -16], [3, 2.6, 3, 0, 1.3, 16],
-    [8, 1.4, 1.4, -8, .7, 0], [8, 1.4, 1.4, 8, .7, 0],
-    [1.4, 1.4, 8, 0, .7, -6], [1.4, 1.4, 8, 0, .7, 6],
-    [2.4, 2.4, 2.4, -30, 1.2, -18], [2.4, 2.4, 2.4, 30, 1.2, 18],
-    [5, 2, 1.2, -16, 1, -20], [5, 2, 1.2, 16, 1, 20],
-  ]
-  for (const [w, h, d, x, y, z] of covers) {
-    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), coverMat)
-    m.position.set(x, y, z); scene.add(m)
-    // 存下来做碰撞
-    colliders.push({ x, y, z, w, h, d })
+function speckle(x, w, h, n, a) {
+  for (let i = 0; i < n; i++) {
+    const r = Math.random() * 1.6 + 0.3
+    x.fillStyle = Math.random() < 0.55
+      ? 'rgba(0,0,0,' + (Math.random() * a).toFixed(3) + ')'
+      : 'rgba(255,255,255,' + (Math.random() * a * 0.7).toFixed(3) + ')'
+    x.beginPath(); x.arc(Math.random() * w, Math.random() * h, r, 0, 6.283); x.fill()
   }
 }
+
+function canvasTex(c) {
+  const t = new THREE.CanvasTexture(c)
+  t.wrapS = t.wrapT = THREE.RepeatWrapping
+  t.colorSpace = THREE.SRGBColorSpace
+  t.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy())
+  return t
+}
+
+/* ---------- 贴图画板 ---------- */
+function concreteCanvas() {
+  const S = 256, c = mkCanvas(S, S), x = c.getContext('2d')
+  x.fillStyle = '#a09a8c'; x.fillRect(0, 0, S, S)
+  for (let i = 0; i < 50; i++) {
+    const gx = Math.random() * S, gy = Math.random() * S, r = 18 + Math.random() * 55
+    const g = x.createRadialGradient(gx, gy, 0, gx, gy, r)
+    g.addColorStop(0, Math.random() < 0.5 ? 'rgba(255,250,235,0.09)' : 'rgba(35,30,24,0.09)')
+    g.addColorStop(1, 'rgba(0,0,0,0)')
+    x.fillStyle = g; x.fillRect(gx - r, gy - r, r * 2, r * 2)
+  }
+  // 模板缝
+  x.strokeStyle = 'rgba(35,30,25,0.32)'; x.lineWidth = 2
+  x.beginPath(); x.moveTo(0, 128); x.lineTo(S, 128); x.moveTo(128, 0); x.lineTo(128, S); x.stroke()
+  x.strokeStyle = 'rgba(255,250,240,0.10)'; x.lineWidth = 1
+  x.beginPath(); x.moveTo(0, 131); x.lineTo(S, 131); x.moveTo(131, 0); x.lineTo(131, S); x.stroke()
+  // 水渍
+  for (let i = 0; i < 10; i++) {
+    const sx = Math.random() * S, sy = Math.random() * S
+    const g = x.createLinearGradient(sx, sy, sx + (Math.random() - 0.5) * 18, sy + 40 + Math.random() * 60)
+    g.addColorStop(0, 'rgba(60,48,34,0.28)'); g.addColorStop(1, 'rgba(60,48,34,0)')
+    x.fillStyle = g; x.fillRect(sx - 6, sy, 12, 100)
+  }
+  // 裂纹
+  x.strokeStyle = 'rgba(30,26,22,0.35)'; x.lineWidth = 1
+  for (let k = 0; k < 5; k++) {
+    let cx = Math.random() * S, cy = Math.random() * S
+    x.beginPath(); x.moveTo(cx, cy)
+    for (let j = 0; j < 6; j++) { cx += (Math.random() - .5) * 24; cy += Math.random() * 16; x.lineTo(cx, cy) }
+    x.stroke()
+  }
+  speckle(x, S, S, 1100, 0.14)
+  return c
+}
+
+function groundCanvas() {
+  const S = 256, c = mkCanvas(S, S), x = c.getContext('2d')
+  x.fillStyle = '#b3a184'; x.fillRect(0, 0, S, S)
+  for (let ty = 0; ty < 2; ty++) for (let tx = 0; tx < 2; tx++) {
+    x.fillStyle = Math.random() < .5 ? 'rgba(255,246,225,0.05)' : 'rgba(45,36,22,0.06)'
+    x.fillRect(tx * 128, ty * 128, 128, 128)
+  }
+  for (let i = 0; i < 40; i++) {
+    const gx = Math.random() * S, gy = Math.random() * S, r = 10 + Math.random() * 40
+    const g = x.createRadialGradient(gx, gy, 0, gx, gy, r)
+    g.addColorStop(0, Math.random() < 0.55 ? 'rgba(215,196,160,0.18)' : 'rgba(78,66,46,0.15)')
+    g.addColorStop(1, 'rgba(0,0,0,0)')
+    x.fillStyle = g; x.fillRect(gx - r, gy - r, r * 2, r * 2)
+  }
+  x.strokeStyle = 'rgba(52,44,34,0.42)'; x.lineWidth = 2
+  x.beginPath(); x.moveTo(0, 0); x.lineTo(S, 0); x.moveTo(0, 128); x.lineTo(S, 128)
+  x.moveTo(0, 0); x.lineTo(0, S); x.moveTo(128, 0); x.lineTo(128, S); x.stroke()
+  speckle(x, S, S, 1500, 0.16)
+  x.strokeStyle = 'rgba(42,35,26,0.4)'; x.lineWidth = 1
+  for (let k = 0; k < 4; k++) {
+    let cx = Math.random() * S, cy = Math.random() * S
+    x.beginPath(); x.moveTo(cx, cy)
+    for (let j = 0; j < 8; j++) { cx += (Math.random() - .5) * 30; cy += Math.random() * 14 - 7; x.lineTo(cx, cy) }
+    x.stroke()
+  }
+  return c
+}
+
+function brickCanvas() {
+  const S = 256, c = mkCanvas(S, S), x = c.getContext('2d')
+  x.fillStyle = '#8d8475'; x.fillRect(0, 0, S, S)
+  const bh = 32, bw = 64
+  const pal = ['#9a4d38', '#8a4331', '#a4573f', '#7e3d2c', '#94503a']
+  for (let r = 0; r < 8; r++) {
+    const off = (r % 2) * (bw / 2)
+    for (let q = -1; q < 5; q++) {
+      const bx = q * bw + off + 2, by = r * bh + 2, w = bw - 4, h = bh - 4
+      x.fillStyle = pal[Math.floor(Math.random() * pal.length)]
+      x.fillRect(bx, by, w, h)
+      x.fillStyle = 'rgba(0,0,0,' + (0.05 + Math.random() * 0.1) + ')'
+      x.fillRect(bx + Math.random() * w * 0.5, by + Math.random() * h * 0.5, w * 0.5, h * 0.5)
+    }
+  }
+  speckle(x, S, S, 700, 0.12)
+  return c
+}
+
+function metalCanvas(base) {
+  const S = 256, c = mkCanvas(S, S), x = c.getContext('2d')
+  x.fillStyle = base; x.fillRect(0, 0, S, S)
+  // 瓦楞：竖向明暗条纹
+  for (let px = 0; px < S; px += 16) {
+    x.fillStyle = 'rgba(255,255,255,0.10)'; x.fillRect(px, 0, 6, S)
+    x.fillStyle = 'rgba(0,0,0,0.22)'; x.fillRect(px + 6, 0, 5, S)
+    x.fillStyle = 'rgba(0,0,0,0.12)'; x.fillRect(px + 15, 0, 1, S)
+  }
+  x.fillStyle = 'rgba(0,0,0,0.28)'; x.fillRect(0, 0, S, 10); x.fillRect(0, S - 10, S, 10)
+  // 锈迹
+  for (let i = 0; i < 14; i++) {
+    const sx = Math.random() * S, sy = Math.random() * S * 0.4, h = 30 + Math.random() * 110
+    const g = x.createLinearGradient(0, sy, 0, sy + h)
+    g.addColorStop(0, 'rgba(120,62,28,0.38)'); g.addColorStop(1, 'rgba(120,62,28,0)')
+    x.fillStyle = g; x.fillRect(sx, sy, 3 + Math.random() * 5, h)
+  }
+  const gb = x.createLinearGradient(0, S * 0.7, 0, S)
+  gb.addColorStop(0, 'rgba(30,24,16,0)'); gb.addColorStop(1, 'rgba(30,24,16,0.45)')
+  x.fillStyle = gb; x.fillRect(0, S * 0.7, S, S * 0.3)
+  x.fillStyle = 'rgba(0,0,0,0.35)'
+  for (let px = 18; px < S; px += 32) {
+    x.beginPath(); x.arc(px, 18, 2, 0, 6.3); x.fill()
+    x.beginPath(); x.arc(px, S - 18, 2, 0, 6.3); x.fill()
+  }
+  speckle(x, S, S, 500, 0.12)
+  return c
+}
+
+function woodCanvas() {
+  const S = 256, c = mkCanvas(S, S), x = c.getContext('2d')
+  x.fillStyle = '#a37a48'; x.fillRect(0, 0, S, S)
+  const plank = ['#a67d4b', '#9c7444', '#ab8250', '#957043', '#a17a49']
+  for (let i = 0; i < 5; i++) {
+    const y = i * 51.2
+    x.fillStyle = plank[i]
+    x.fillRect(0, y + 1, S, 49)
+    x.fillStyle = 'rgba(40,26,12,0.5)'; x.fillRect(0, y, S, 2)
+    x.strokeStyle = 'rgba(70,45,20,0.22)'; x.lineWidth = 1
+    for (let k = 0; k < 5; k++) {
+      const gy = y + 6 + Math.random() * 40
+      x.beginPath(); x.moveTo(0, gy); x.bezierCurveTo(80, gy + (Math.random() - .5) * 6, 170, gy + (Math.random() - .5) * 6, S, gy); x.stroke()
+    }
+  }
+  const f = 22
+  x.fillStyle = 'rgba(92,62,32,0.95)'
+  x.fillRect(0, 0, S, f); x.fillRect(0, S - f, S, f); x.fillRect(0, 0, f, S); x.fillRect(S - f, 0, f, S)
+  x.strokeStyle = 'rgba(30,20,10,0.5)'; x.lineWidth = 2
+  x.strokeRect(f, f, S - f * 2, S - f * 2); x.strokeRect(1, 1, S - 2, S - 2)
+  // 斜撑
+  x.save(); x.translate(S / 2, S / 2); x.rotate(-Math.PI / 4)
+  x.fillStyle = 'rgba(96,66,34,0.9)'; x.fillRect(-S * 0.7, -11, S * 1.4, 22)
+  x.strokeStyle = 'rgba(30,20,10,0.45)'; x.strokeRect(-S * 0.7, -11, S * 1.4, 22)
+  x.restore()
+  // 钉子
+  x.fillStyle = 'rgba(30,30,32,0.75)'
+  for (const [nx, ny] of [[11, 11], [S - 11, 11], [11, S - 11], [S - 11, S - 11]]) { x.beginPath(); x.arc(nx, ny, 3, 0, 6.3); x.fill() }
+  speckle(x, S, S, 300, 0.1)
+  return c
+}
+
+function sandbagCanvas() {
+  const S = 256, c = mkCanvas(S, S), x = c.getContext('2d')
+  x.fillStyle = '#5e523a'; x.fillRect(0, 0, S, S)
+  const rows = 3, cols = 3
+  const bh = S / rows, bw = S / cols
+  for (let r = 0; r < rows; r++) {
+    for (let q = -1; q <= cols; q++) {
+      const ox = (r % 2 ? bw / 2 : 0) + q * bw
+      const bx = ox + 4, by = r * bh + 6, w = bw - 8, h = bh - 10
+      const g = x.createLinearGradient(0, by, 0, by + h)
+      g.addColorStop(0, '#c4ae84'); g.addColorStop(0.55, '#ac9770'); g.addColorStop(1, '#7d6c4c')
+      x.fillStyle = g
+      const rr = 14
+      x.beginPath()
+      x.moveTo(bx + rr, by); x.lineTo(bx + w - rr, by); x.quadraticCurveTo(bx + w, by, bx + w, by + rr)
+      x.lineTo(bx + w, by + h - rr); x.quadraticCurveTo(bx + w, by + h, bx + w - rr, by + h)
+      x.lineTo(bx + rr, by + h); x.quadraticCurveTo(bx, by + h, bx, by + h - rr)
+      x.lineTo(bx, by + rr); x.quadraticCurveTo(bx, by, bx + rr, by); x.closePath()
+      x.fill()
+      x.strokeStyle = 'rgba(45,36,20,0.55)'; x.lineWidth = 2; x.stroke()
+      x.strokeStyle = 'rgba(255,245,220,0.25)'; x.lineWidth = 1
+      x.beginPath(); x.moveTo(bx + rr, by + 5); x.quadraticCurveTo(bx + w / 2, by + 1, bx + w - rr, by + 5); x.stroke()
+    }
+  }
+  speckle(x, S, S, 500, 0.12)
+  return c
+}
+
+function targetCanvas() {
+  const S = 256, c = mkCanvas(S, S), x = c.getContext('2d')
+  x.fillStyle = '#e8e0cf'; x.fillRect(0, 0, S, S)
+  const cx = S / 2, cy = S / 2
+  const rings = [[112, '#e8e0cf'], [100, '#c0392b'], [82, '#e8e0cf'], [64, '#c0392b'], [46, '#e8e0cf'], [28, '#c0392b'], [12, '#7b1e17']]
+  for (const [r, col] of rings) { x.fillStyle = col; x.beginPath(); x.arc(cx, cy, r, 0, 6.3); x.fill() }
+  x.strokeStyle = '#3b2f25'; x.lineWidth = 6; x.beginPath(); x.arc(cx, cy, 112, 0, 6.3); x.stroke()
+  for (let i = 0; i < 25; i++) {
+    x.fillStyle = 'rgba(40,35,28,' + (0.05 + Math.random() * 0.1) + ')'
+    x.beginPath(); x.arc(Math.random() * S, Math.random() * S, 2 + Math.random() * 5, 0, 6.3); x.fill()
+  }
+  speckle(x, S, S, 300, 0.1)
+  return c
+}
+
+function hazardCanvas() {
+  const S = 128, c = mkCanvas(S, S), x = c.getContext('2d')
+  x.fillStyle = '#d7b23c'; x.fillRect(0, 0, S, S)
+  x.fillStyle = '#1c1c1c'
+  for (let i = -S; i < S * 2; i += 48) {
+    x.beginPath(); x.moveTo(i, 0); x.lineTo(i + 24, 0); x.lineTo(i + 24 + S, S); x.lineTo(i + S, S); x.closePath(); x.fill()
+  }
+  speckle(x, S, S, 300, 0.18)
+  return c
+}
+
+function skyCanvas() {
+  const w = 512, h = 512, c = mkCanvas(w, h), x = c.getContext('2d')
+  const g = x.createLinearGradient(0, 0, 0, h)
+  g.addColorStop(0.0, '#3d6ea5')
+  g.addColorStop(0.25, '#6f9ec6')
+  g.addColorStop(0.45, '#a8c4d8')
+  g.addColorStop(0.55, '#e6d8bd')
+  g.addColorStop(0.62, '#f0e2c4')
+  g.addColorStop(1.0, '#cbb894')
+  x.fillStyle = g; x.fillRect(0, 0, w, h)
+  // 云：软边椭圆，横向循环绘制避免接缝
+  for (let i = 0; i < 18; i++) {
+    const cx = Math.random() * w, cy = 70 + Math.random() * 190
+    const rw = 40 + Math.random() * 90, rh = 10 + Math.random() * 20
+    for (const ox of [-w, 0, w]) {
+      const cg = x.createRadialGradient(0, 0, 0, 0, 0, 1)
+      cg.addColorStop(0, 'rgba(255,255,255,0.55)')
+      cg.addColorStop(0.6, 'rgba(255,250,240,0.28)')
+      cg.addColorStop(1, 'rgba(255,250,240,0)')
+      x.save()
+      x.translate(cx + ox, cy)
+      x.scale(rw, rh)
+      x.fillStyle = cg
+      x.beginPath(); x.arc(0, 0, 1, 0, 6.283); x.fill()
+      x.restore()
+    }
+  }
+  return c
+}
+
+function sunCanvas() {
+  const S = 128, c = mkCanvas(S, S), x = c.getContext('2d')
+  const g = x.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2)
+  g.addColorStop(0, 'rgba(255,250,235,1)')
+  g.addColorStop(0.18, 'rgba(255,240,200,0.95)')
+  g.addColorStop(0.4, 'rgba(255,220,160,0.35)')
+  g.addColorStop(1, 'rgba(255,210,140,0)')
+  x.fillStyle = g; x.fillRect(0, 0, S, S)
+  return c
+}
+
+function spawnMarkerCanvas(letter) {
+  const S = 256, c = mkCanvas(S, S), x = c.getContext('2d')
+  x.strokeStyle = 'rgba(238,222,168,0.85)'; x.lineWidth = 8
+  x.beginPath(); x.arc(S / 2, S / 2, 105, 0, 6.3); x.stroke()
+  x.fillStyle = 'rgba(238,222,168,0.85)'
+  x.font = 'bold 130px sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'
+  x.fillText(letter, S / 2, S / 2 + 6)
+  return c
+}
+
+function signCanvas(lines) {
+  const w = 512, h = 128, c = mkCanvas(w, h), x = c.getContext('2d')
+  x.fillStyle = 'rgba(30,34,38,0.85)'; x.fillRect(0, 0, w, h)
+  x.strokeStyle = 'rgba(238,222,168,0.7)'; x.lineWidth = 6; x.strokeRect(6, 6, w - 12, h - 12)
+  x.fillStyle = 'rgba(238,222,168,0.92)'
+  x.font = 'bold 64px sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'
+  x.fillText(lines, w / 2, h / 2 + 4)
+  return c
+}
+
+function buildTextures() {
+  TEX.concrete = canvasTex(concreteCanvas())
+  TEX.ground = canvasTex(groundCanvas())
+  TEX.brick = canvasTex(brickCanvas())
+  TEX.wood = canvasTex(woodCanvas())
+  TEX.sandbag = canvasTex(sandbagCanvas())
+  TEX.target = canvasTex(targetCanvas())
+  TEX.hazard = canvasTex(hazardCanvas())
+  TEX.sky = canvasTex(skyCanvas())
+  TEX.sun = canvasTex(sunCanvas())
+  TEX.metal_blue = canvasTex(metalCanvas('#3a6485'))
+  TEX.metal_red = canvasTex(metalCanvas('#8f3f33'))
+  TEX.metal_orange = canvasTex(metalCanvas('#c17a2b'))
+  TEX.metal_green = canvasTex(metalCanvas('#426f4e'))
+  TEX.metal_gray = canvasTex(metalCanvas('#5f6a72'))
+}
+
+function tex(name, rx, ry) {
+  const src = TEX[name]
+  if (!rx && !ry) return src
+  const key = name + ':' + rx + 'x' + ry
+  if (!TEX[key]) {
+    const t = src.clone()
+    t.wrapS = t.wrapT = THREE.RepeatWrapping
+    t.repeat.set(rx || 1, ry || 1)
+    t.colorSpace = THREE.SRGBColorSpace
+    t.anisotropy = src.anisotropy
+    t.needsUpdate = true
+    TEX[key] = t
+  }
+  return TEX[key]
+}
+
+function L(name, rx, ry, opts) {
+  return new THREE.MeshLambertMaterial(Object.assign({ map: tex(name, rx, ry) }, opts || {}))
+}
+
+/* ============ 场景构建 ============ */
 const colliders = []
+
+function addBox(o) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(o.w, o.h, o.d), o.mat)
+  m.position.set(o.x, o.y, o.z)
+  if (o.rotY) m.rotation.y = o.rotY
+  m.castShadow = o.cast !== false
+  m.receiveShadow = o.receive !== false
+  if (o.solid !== false) m.userData.solid = true
+  scene.add(m)
+  if (o.collide) colliders.push({ x: o.x, y: o.y, z: o.z, w: o.w, h: o.h, d: o.d })
+  return m
+}
+
+function addGroundDecal(canvas, w, d, x, z, rot) {
+  const t = new THREE.CanvasTexture(canvas)
+  t.colorSpace = THREE.SRGBColorSpace
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, d), new THREE.MeshBasicMaterial({
+    map: t, transparent: true, depthWrite: false, opacity: 0.92,
+    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+  }))
+  m.rotation.x = -Math.PI / 2
+  if (rot) m.rotation.z = rot
+  m.position.set(x, 0.016, z)
+  m.renderOrder = 1
+  scene.add(m)
+  return m
+}
+
+function addWallSign(canvas, w, h, x, y, z, rotY) {
+  const t = new THREE.CanvasTexture(canvas)
+  t.colorSpace = THREE.SRGBColorSpace
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({
+    map: t, transparent: true, opacity: 0.9,
+  }))
+  m.position.set(x, y, z)
+  if (rotY) m.rotation.y = rotY
+  scene.add(m)
+  return m
+}
+
+function buildArena() {
+  buildTextures()
+
+  // ---- 天空球 ----
+  const sky = new THREE.Mesh(
+    new THREE.SphereGeometry(300, 24, 16),
+    new THREE.MeshBasicMaterial({ map: TEX.sky, side: THREE.BackSide, fog: false, depthWrite: false })
+  )
+  sky.renderOrder = -1
+  scene.add(sky)
+
+  // ---- 太阳光晕 ----
+  const sunSprite = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: TEX.sun, transparent: true, opacity: 0.95, fog: false, depthWrite: false,
+  }))
+  sunSprite.position.set(150, 190, 90)
+  sunSprite.scale.set(90, 90, 1)
+  scene.add(sunSprite)
+
+  // ---- 地面 ----
+  const ground = new THREE.Mesh(
+    new THREE.PlaneGeometry(ARENA.w + 70, ARENA.d + 70),
+    L('ground', 16, 10)
+  )
+  ground.rotation.x = -Math.PI / 2
+  ground.receiveShadow = true
+  ground.userData.solid = true
+  scene.add(ground)
+
+  // ---- 外墙 ----
+  const halfW = ARENA.w / 2, halfD = ARENA.d / 2
+  const wallH = 3.2, wallT = 0.45
+  const mkWall = (w, d, x, z) => {
+    const rep = Math.max(2, Math.round(Math.max(w, d) / 2.4))
+    addBox({ w, h: wallH, d, x, y: wallH / 2, z, mat: L('concrete', rep, 2), collide: false, solid: true })
+    addBox({ w: w + (w > d ? 0 : 0.24), h: 0.16, d: d + (d > w ? 0 : 0.24), x, y: wallH + 0.08, z, mat: L('concrete', rep, 1, { color: 0xc2bcae }), collide: false, solid: false, cast: false })
+    addBox({ w: w + 0.14, h: 0.38, d: d + 0.14, x, y: 0.19, z, mat: new THREE.MeshLambertMaterial({ color: 0x6f6a60 }), collide: false, solid: false, cast: false })
+  }
+  mkWall(ARENA.w + 1.4, wallT, 0, -halfD - wallT / 2)
+  mkWall(ARENA.w + 1.4, wallT, 0, halfD + wallT / 2)
+  mkWall(wallT, ARENA.d + 1.4, -halfW - wallT / 2, 0)
+  mkWall(wallT, ARENA.d + 1.4, halfW + wallT / 2, 0)
+
+  // 墙垛
+  const pilMat = L('concrete', 1, 2, { color: 0xc8c2b4 })
+  for (let px = -halfW; px <= halfW; px += 10) {
+    for (const pz of [-halfD - wallT / 2, halfD + wallT / 2]) {
+      addBox({ w: 0.8, h: wallH + 0.4, d: 0.8, x: px, y: (wallH + 0.4) / 2, z: pz, mat: pilMat, collide: false, solid: true })
+    }
+  }
+  for (let pz = -halfD + 7.5; pz <= halfD - 7.5; pz += 9) {
+    for (const px of [-halfW - wallT / 2, halfW + wallT / 2]) {
+      addBox({ w: 0.8, h: wallH + 0.4, d: 0.8, x: px, y: (wallH + 0.4) / 2, z: pz, mat: pilMat, collide: false, solid: true })
+    }
+  }
+
+  // ---- 远景剪影 ----
+  const farMat = new THREE.MeshLambertMaterial({ color: 0x7f8892 })
+  const farMat2 = new THREE.MeshLambertMaterial({ color: 0x6f7a86 })
+  const far = [
+    [-8, -54, 46, 11, 12, farMat], [52, -36, 22, 9, 18, farMat2],
+    [-60, 8, 10, 12, 40, farMat2], [48, 42, 34, 10, 10, farMat],
+    [-46, 46, 16, 8, 10, farMat2], [10, 56, 54, 8, 10, farMat],
+  ]
+  for (const [x, z, w, h, d, mat] of far) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat)
+    m.position.set(x, h / 2, z)
+    m.castShadow = false; m.receiveShadow = false
+    scene.add(m)
+  }
+  // 水塔
+  const wt = new THREE.Group()
+  const steel = new THREE.MeshLambertMaterial({ color: 0x5d6670 })
+  for (const [lx, lz] of [[-2.2, -2.2], [2.2, -2.2], [-2.2, 2.2], [2.2, 2.2]]) {
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.35, 12, 0.35), steel)
+    leg.position.set(lx, 6, lz); wt.add(leg)
+  }
+  const tank = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 3.2, 4.4, 16), new THREE.MeshLambertMaterial({ color: 0x8b6b4a }))
+  tank.position.y = 14.2; wt.add(tank)
+  const roof = new THREE.Mesh(new THREE.ConeGeometry(3.5, 1.6, 16), steel)
+  roof.position.y = 17.2; wt.add(roof)
+  wt.position.set(-46, 0, -32)
+  wt.traverse(o => { if (o.isMesh) { o.castShadow = false; o.receiveShadow = false } })
+  scene.add(wt)
+
+  // ---- 中央控制楼 ----
+  buildBuilding()
+  // ---- 集装箱 ----
+  buildContainer(-16, -18, 6, 'x', 'blue')
+  buildContainer(16, 18, 6, 'x', 'red')
+  buildContainer(-28.5, 5, 6, 'z', 'orange')
+  buildContainer(28.5, -5, 6, 'z', 'green')
+  buildContainer(0, -17, 6, 'x', 'green')
+  buildContainer(0, 17, 6, 'x', 'blue')
+
+  // ---- 砖墙 ----
+  buildBrick(-12, 5.5, 6, 'x', 1.8)
+  buildBrick(12, -5.5, 6, 'x', 1.8)
+  buildBrick(-4, 12, 6, 'z', 2.3)
+  buildBrick(4, -12, 6, 'z', 2.3)
+  buildBrick(-30, 18, 5, 'x', 2.0)
+  buildBrick(30, -18, 5, 'x', 2.0)
+
+  // ---- 混凝土路障 ----
+  buildBarrier(-10, -8.5, 'x')
+  buildBarrier(10, 8.5, 'x')
+  buildBarrier(-20, 14, 'x')
+  buildBarrier(20, -14, 'x')
+  buildBarrier(-30, -4, 'z')
+  buildBarrier(30, 4, 'z')
+  buildBarrier(-6, -15, 'x')
+  buildBarrier(6, 15, 'x')
+  buildBarrier(-22, -6, 'x')
+  buildBarrier(22, 6, 'x')
+  buildBarrier(0, 8.5, 'x')
+  buildBarrier(0, -8.5, 'x')
+
+  // ---- 沙袋 ----
+  buildSandbags(-15, -5.5, 'x', 2.8, 1)
+  buildSandbags(15, 5.5, 'x', 2.8, 1)
+  buildSandbags(-21, 2, 'z', 2.8, 2)
+  buildSandbags(21, -2, 'z', 2.8, 2)
+  buildSandbags(10, -12, 'x', 3.2, 1)
+  buildSandbags(-10, 12, 'x', 3.2, 1)
+
+  // ---- 木箱 ----
+  buildCrate(-19.8, -18.0, 1.4, 0)            // 跳板：紧贴集装箱西侧，踩它上箱顶
+  buildCrate(19.8, 18.0, 1.4, 0)
+  buildCrate(-9.2, -5.0, 1.2, 0)              // 叠两层
+  buildCrate(-9.2, -5.0, 1.2, 1.2)
+  buildCrate(9.2, 5.0, 1.2, 0)
+  buildCrate(9.2, 5.0, 1.2, 1.2)
+  buildCrate(-12.5, 16, 1.2, 0)
+  buildCrate(12.5, -16, 1.2, 0)
+
+  // ---- 油桶 ----
+  for (const [bx, bz, ck] of [
+    [-27, 14.5, 'red'], [-27.8, 15.1, 'blue'], [-26.5, 15.4, 'red'],
+    [27, -14.5, 'red'], [27.8, -15.1, 'blue'], [26.5, -15.4, 'red'],
+    [7.5, -8, 'gray'], [8.2, -8.4, 'blue'],
+    [-7.5, 8, 'gray'], [-8.2, 8.4, 'blue'],
+  ]) buildBarrel(bx, bz, ck)
+
+  // ---- 路灯 ----
+  for (const [lx, lz] of [[-33, -20], [33, -20], [-33, 20], [33, 20]]) buildLamp(lx, lz)
+
+  // ---- 地面标线 ----
+  addGroundDecal(spawnMarkerCanvas('A'), 2.6, 2.6, -25.2, -11.7)
+  addGroundDecal(spawnMarkerCanvas('B'), 2.6, 2.6, 25.2, 11.7)
+  // 门口警示条
+  addGroundDecal(TEX.hazard.image, 2.4, 0.7, 0, 4.55)
+  addGroundDecal(TEX.hazard.image, 2.4, 0.7, 0, -4.55)
+  addGroundDecal(TEX.hazard.image, 6.2, 0.7, -16, -16.4)
+  addGroundDecal(TEX.hazard.image, 6.2, 0.7, 16, 16.4)
+  addGroundDecal(TEX.hazard.image, 0.7, 6.2, -26.9, 5)
+  addGroundDecal(TEX.hazard.image, 0.7, 6.2, 26.9, -5)
+}
+
+function buildBuilding() {
+  const hw = 6, hd = 3.5, H = 3.0, t = 0.36
+  const wallMat = L('concrete', 3, 2, { color: 0xf0e8d6 })
+  // 南北墙：中间 2m 门洞（x ∈ [-1,1]）
+  for (const z of [-hd, hd]) {
+    addBox({ w: hw - 1, h: H, d: t, x: -(hw + 1) / 2, y: H / 2, z, mat: wallMat, collide: true })
+    addBox({ w: hw - 1, h: H, d: t, x: (hw + 1) / 2, y: H / 2, z, mat: wallMat, collide: true })
+  }
+  // 东西墙：中间窗洞（z ∈ [-1,1], y ∈ [1.0,2.2]）
+  for (const x of [-hw, hw]) {
+    addBox({ w: t, h: 1.0, d: hd * 2, x, y: 0.5, z: 0, mat: wallMat, collide: true })                     // 窗台以下（可翻越）
+    addBox({ w: t, h: H - 2.2, d: hd * 2, x, y: (H + 2.2) / 2, z: 0, mat: wallMat, collide: false, solid: true }) // 窗楣
+    addBox({ w: t, h: H, d: hd - 1, x, y: H / 2, z: -(hd + 1) / 2, mat: wallMat, collide: true })
+    addBox({ w: t, h: H, d: hd - 1, x, y: H / 2, z: (hd + 1) / 2, mat: wallMat, collide: true })
+  }
+  // 角柱
+  const post = new THREE.MeshLambertMaterial({ color: 0x8f8b80 })
+  for (const sx of [-hw, hw]) for (const sz of [-hd, hd]) {
+    addBox({ w: 0.5, h: H + 0.12, d: 0.5, x: sx, y: (H + 0.12) / 2, z: sz, mat: post, collide: false, solid: true })
+  }
+  // 门框 / 窗框
+  const frameMat = new THREE.MeshLambertMaterial({ color: 0x30363d })
+  for (const z of [-hd, hd]) {
+    addBox({ w: 0.14, h: 2.5, d: 0.46, x: -1.07, y: 1.25, z, mat: frameMat, collide: false, solid: false })
+    addBox({ w: 0.14, h: 2.5, d: 0.46, x: 1.07, y: 1.25, z, mat: frameMat, collide: false, solid: false })
+    addBox({ w: 2.28, h: 0.14, d: 0.46, x: 0, y: 2.5, z, mat: frameMat, collide: false, solid: false })
+  }
+  for (const x of [-hw, hw]) {
+    addBox({ w: 0.44, h: 0.1, d: 2.1, x, y: 1.02, z: 0, mat: frameMat, collide: false, solid: false })
+    addBox({ w: 0.44, h: 0.1, d: 2.1, x, y: 2.2, z: 0, mat: frameMat, collide: false, solid: false })
+    addBox({ w: 0.44, h: 1.3, d: 0.1, x, y: 1.6, z: -1.01, mat: frameMat, collide: false, solid: false })
+    addBox({ w: 0.44, h: 1.3, d: 0.1, x, y: 1.6, z: 1.01, mat: frameMat, collide: false, solid: false })
+  }
+  // 室内地面
+  addBox({ w: hw * 2 - 0.3, h: 0.06, d: hd * 2 - 0.3, x: 0, y: 0.03, z: 0, mat: L('concrete', 4, 2, { color: 0x8a8478 }), collide: false, solid: true, cast: false })
+  // 屋顶 + 女儿墙
+  addBox({ w: hw * 2 + 1.0, h: 0.28, d: hd * 2 + 1.0, x: 0, y: H + 0.14, z: 0, mat: L('concrete', 4, 2, { color: 0x9a9488 }), collide: false, solid: true })
+  const parMat = L('concrete', 3, 1, { color: 0xaaa497 })
+  addBox({ w: hw * 2 + 1.0, h: 0.35, d: 0.18, x: 0, y: H + 0.45, z: -(hd + 0.41), mat: parMat, collide: false, solid: true })
+  addBox({ w: hw * 2 + 1.0, h: 0.35, d: 0.18, x: 0, y: H + 0.45, z: (hd + 0.41), mat: parMat, collide: false, solid: true })
+  addBox({ w: 0.18, h: 0.35, d: hd * 2 + 1.0, x: -(hw + 0.41), y: H + 0.45, z: 0, mat: parMat, collide: false, solid: true })
+  addBox({ w: 0.18, h: 0.35, d: hd * 2 + 1.0, x: (hw + 0.41), y: H + 0.45, z: 0, mat: parMat, collide: false, solid: true })
+  // 屋顶设备
+  addBox({ w: 1.7, h: 0.9, d: 1.2, x: -3.4, y: H + 0.28 + 0.45, z: -1.5, mat: new THREE.MeshLambertMaterial({ color: 0x8a9299 }), collide: false, solid: true })
+  addBox({ w: 0.9, h: 0.08, d: 0.7, x: -3.4, y: H + 0.28 + 0.94, z: -1.5, mat: new THREE.MeshLambertMaterial({ color: 0x4a5157 }), collide: false, solid: false })
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 2.6, 6), new THREE.MeshLambertMaterial({ color: 0x30363d }))
+  pole.position.set(4.2, H + 0.28 + 1.3, 2.2); pole.castShadow = true; scene.add(pole)
+  const tip = new THREE.Mesh(new THREE.SphereGeometry(0.12, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff4433 }))
+  tip.position.set(4.2, H + 0.28 + 2.62, 2.2); scene.add(tip)
+  // 室内吸顶灯（视觉 + 一点暖光，避免室内全黑）
+  addBox({ w: 0.8, h: 0.06, d: 0.2, x: 0, y: H - 0.12, z: -1.2, mat: new THREE.MeshBasicMaterial({ color: 0xffe9b8 }), collide: false, solid: false, cast: false })
+  addBox({ w: 0.8, h: 0.06, d: 0.2, x: 0, y: H - 0.12, z: 1.2, mat: new THREE.MeshBasicMaterial({ color: 0xffe9b8 }), collide: false, solid: false, cast: false })
+  const roomLight = new THREE.PointLight(0xffd9a0, 9, 12, 2)
+  roomLight.position.set(0, H - 0.5, 0)
+  scene.add(roomLight)
+
+  // 室内掩体箱
+  buildCrate(3.7, -2.1, 1.1, 0)
+  buildCrate(-3.7, 2.1, 1.1, 0)
+  // 墙上的标识
+  addWallSign(signCanvas('A-07'), 2.6, 0.65, -3.6, 2.45, hd + 0.2, 0)
+  addWallSign(signCanvas('A-07'), 2.6, 0.65, 3.6, 2.45, -hd - 0.2, Math.PI)
+}
+
+function buildContainer(x, z, len, axis, colorKey) {
+  const cross = 2.4, h = 2.6
+  const alongX = axis === 'x'
+  const w = alongX ? len : cross, d = alongX ? cross : len
+  addBox({
+    w, h, d, x, y: h / 2, z,
+    mat: new THREE.MeshLambertMaterial({ map: tex('metal_' + colorKey, alongX ? Math.max(1, len / 2.4) : 1, 1) }),
+    collide: true, solid: true,
+  })
+  const frameMat = new THREE.MeshLambertMaterial({ color: 0x2f3338 })
+  const hx = w / 2 - 0.09, hz = d / 2 - 0.09
+  for (const sx of [-hx, hx]) for (const sz of [-hz, hz]) {
+    addBox({ w: 0.16, h: h + 0.06, d: 0.16, x: x + sx, y: h / 2, z: z + sz, mat: frameMat, collide: false, solid: true })
+  }
+  if (alongX) {
+    for (const sz of [-d / 2 + 0.05, d / 2 - 0.05]) {
+      addBox({ w: len, h: 0.14, d: 0.12, x, y: h - 0.05, z: z + sz, mat: frameMat, collide: false, solid: true })
+      addBox({ w: len, h: 0.14, d: 0.12, x, y: 0.07, z: z + sz, mat: frameMat, collide: false, solid: true })
+    }
+    for (const off of [-0.28, 0.28]) {
+      addBox({ w: 0.07, h: h * 0.8, d: 0.05, x: x + len / 2 + 0.02, y: h / 2, z: z + off, mat: frameMat, collide: false, solid: false })
+    }
+  } else {
+    for (const sx of [-w / 2 + 0.05, w / 2 - 0.05]) {
+      addBox({ w: 0.12, h: 0.14, d: len, x: x + sx, y: h - 0.05, z, mat: frameMat, collide: false, solid: true })
+      addBox({ w: 0.12, h: 0.14, d: len, x: x + sx, y: 0.07, z, mat: frameMat, collide: false, solid: true })
+    }
+    for (const off of [-0.28, 0.28]) {
+      addBox({ w: 0.05, h: h * 0.8, d: 0.07, x: x + off, y: h / 2, z: z + len / 2 + 0.02, mat: frameMat, collide: false, solid: false })
+    }
+  }
+}
+
+function buildCrate(x, z, size, yBase) {
+  const rep = Math.max(1, Math.round(size / 1.1))
+  addBox({ w: size, h: size, d: size, x, y: (yBase || 0) + size / 2, z, mat: L('wood', rep, rep), collide: true, solid: true })
+}
+
+function buildBarrier(x, z, axis, len) {
+  len = len || 2.4
+  const alongX = axis === 'x'
+  const conc = L('concrete', Math.max(1, Math.round(len / 2.2)), 1, { color: 0xcfc9bb })
+  addBox({
+    w: alongX ? len : 0.62, h: 0.38, d: alongX ? 0.62 : len,
+    x, y: 0.19, z, mat: conc, collide: false, solid: true,
+  })
+  addBox({
+    w: alongX ? len : 0.3, h: 0.72, d: alongX ? 0.3 : len,
+    x, y: 0.74, z, mat: conc, collide: false, solid: true,
+  })
+  const hm = new THREE.MeshLambertMaterial({ map: tex('hazard', Math.max(1, Math.round(len / 1.2)), 1) })
+  if (alongX) addBox({ w: len - 0.12, h: 0.2, d: 0.34, x, y: 0.78, z, mat: hm, collide: false, solid: false, cast: false })
+  else addBox({ w: 0.34, h: 0.2, d: len - 0.12, x, y: 0.78, z, mat: hm, collide: false, solid: false, cast: false })
+  colliders.push({ x, y: 0.55, z, w: alongX ? len : 0.62, h: 1.1, d: alongX ? 0.62 : len })
+}
+
+function buildBrick(x, z, len, axis, h) {
+  h = h || 1.8
+  const alongX = axis === 'x'
+  addBox({
+    w: alongX ? len : 0.45, h, d: alongX ? 0.45 : len,
+    x, y: h / 2, z,
+    mat: L('brick', Math.max(1, Math.round(len / 1.8)), Math.max(1, Math.round(h / 1.4))),
+    collide: true, solid: true,
+  })
+  addBox({
+    w: alongX ? len + 0.12 : 0.58, h: 0.12, d: alongX ? 0.58 : len + 0.12,
+    x, y: h + 0.06, z, mat: L('concrete', Math.max(1, Math.round(len / 1.5)), 1, { color: 0xbdb7a8 }), collide: false, solid: true, cast: false,
+  })
+}
+
+function buildSandbags(x, z, axis, len, rows) {
+  len = len || 2.8; rows = rows || 1
+  const alongX = axis === 'x'
+  const thick = 0.72, h = rows * 0.42
+  addBox({
+    w: alongX ? len : thick, h, d: alongX ? thick : len,
+    x, y: h / 2, z,
+    mat: L('sandbag', Math.max(1, Math.round(len / 1.2)), rows / 3),
+    collide: true, solid: true,
+  })
+}
+
+function buildBarrel(x, z, colorKey) {
+  const r = 0.34, h = 1.1
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 12), new THREE.MeshLambertMaterial({ map: tex('metal_' + colorKey, 1, 1) }))
+  m.position.set(x, h / 2, z)
+  m.castShadow = true; m.receiveShadow = true
+  m.userData.solid = true
+  scene.add(m)
+  colliders.push({ x, y: h / 2, z, w: r * 2, h, d: r * 2 })
+}
+
+function buildLamp(x, z) {
+  const mat = new THREE.MeshLambertMaterial({ color: 0x3a4046 })
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 6.2, 8), mat)
+  pole.position.set(x, 3.1, z); pole.castShadow = true; scene.add(pole)
+  const dir = Math.sign(x) || 1
+  const arm = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.09, 0.09), mat)
+  arm.position.set(x - dir * 0.4, 6.1, z); arm.castShadow = true; scene.add(arm)
+  const head = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.14, 0.28), new THREE.MeshBasicMaterial({ color: 0xfff2c4 }))
+  head.position.set(x - dir * 0.95, 6.02, z); scene.add(head)
+}
+
 
 /* ============ 玩家 ============ */
 function makeAvatar(color) {
   const g = new THREE.Group()
-  // 身体
-  const body = new THREE.Mesh(new THREE.BoxGeometry(0.62, 1.1, 0.4),
-    new THREE.MeshLambertMaterial({ color }))
-  body.position.y = 0.95
-  g.add(body)
-  // 头
-  const head = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.36, 0.36),
-    new THREE.MeshLambertMaterial({ color }))
-  head.position.y = 1.68
-  g.add(head)
-  // 枪（指向 +Z）
-  const gun = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.12, 0.55),
-    new THREE.MeshBasicMaterial({ color: 0x8b949e }))
-  gun.position.set(0.28, 1.15, 0.36)
-  g.add(gun)
+  const uniform = new THREE.MeshLambertMaterial({ color: 0x30404f })
+  const dark = new THREE.MeshLambertMaterial({ color: 0x1b222b })
+  const vestMat = new THREE.MeshLambertMaterial({ color: 0xe8741c })
+  const skin = new THREE.MeshLambertMaterial({ color: 0xc9a07a })
+
+  // 腿
+  for (const sx of [-0.16, 0.16]) {
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.85, 0.24), dark)
+    leg.position.set(sx, 0.425, 0); g.add(leg)
+  }
+  // 躯干
+  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.62, 0.32), uniform)
+  torso.position.set(0, 1.16, 0); g.add(torso)
+  // 战术背心（亮橙，方便远距离辨认）
+  const vest = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.4, 0.36), vestMat)
+  vest.position.set(0, 1.22, 0.01); g.add(vest)
+  // 手臂
+  for (const sx of [-0.36, 0.36]) {
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.56, 0.18), uniform)
+    arm.position.set(sx, 1.18, 0); g.add(arm)
+  }
+  // 头 + 头盔
+  const head = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.3, 0.3), skin)
+  head.position.set(0, 1.7, 0); g.add(head)
+  const helmet = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.18, 0.36), dark)
+  helmet.position.set(0, 1.85, -0.01); g.add(helmet)
+  // 枪
+  const gun = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.12, 0.62), new THREE.MeshBasicMaterial({ color: 0x15191f }))
+  gun.position.set(0.3, 1.16, 0.36); g.add(gun)
+
+  g.traverse(o => { if (o.isMesh) o.castShadow = true })
   return g
 }
 
@@ -665,22 +1325,37 @@ const practiceTargets = []  // {mesh,hp,alive,respawnAt,x,z,y}
 let targetHits = 0, targetBest = 0
 
 function spawnTarget(x, z, y) {
-  const mesh = new THREE.Mesh(
-    new THREE.BoxGeometry(0.8, 0.8, 0.8),
-    new THREE.MeshLambertMaterial({ color: 0xf85149 })
-  )
-  mesh.position.set(x, y ?? 1.2, z)
+  const yy = y ?? 1.2
+  // 靶板：正面/背面用环形靶贴图，侧面深色
+  const face = new THREE.MeshLambertMaterial({ map: tex('target') })
+  const side = new THREE.MeshLambertMaterial({ color: 0x3b3630 })
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.9, 0.12), [side, side, side, side, face, face])
+  mesh.position.set(x, yy, z)
+  mesh.castShadow = true; mesh.receiveShadow = true
   scene.add(mesh)
-  practiceTargets.push({ mesh, hp: 100, alive: true, respawnAt: 0, x, z, y: y ?? 1.2 })
+
+  // 支架：立杆 + 底座
+  const standMat = new THREE.MeshLambertMaterial({ color: 0x4a4f55 })
+  const stand = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, yy, 6), standMat)
+  stand.position.set(x, yy / 2, z); stand.castShadow = true; scene.add(stand)
+  const base = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.08, 0.6), standMat)
+  base.position.set(x, 0.04, z); base.receiveShadow = true; scene.add(base)
+
+  practiceTargets.push({ mesh, stand, base, hp: 100, alive: true, respawnAt: 0, x, z, y: yy })
 }
 
 function resetTargets() {
-  for (const t of practiceTargets) { scene.remove(t.mesh); t.mesh.geometry.dispose(); t.mesh.material.dispose() }
+  for (const t of practiceTargets) {
+    scene.remove(t.mesh); scene.remove(t.stand); scene.remove(t.base)
+    t.mesh.geometry.dispose(); t.mesh.material.forEach(m => m.dispose())
+    t.stand.geometry.dispose(); t.stand.material.dispose()
+    t.base.geometry.dispose(); t.base.material.dispose()
+  }
   practiceTargets.length = 0
-  // 三个靶子分布在场地另一侧，方便练远距离
-  spawnTarget(-20, -14, 1.2)
-  spawnTarget(-8, 10, 3.2)      // 高一点的，需要跳/抬头打
-  spawnTarget(14, -6, 1.2)
+  // 三个靶：两个地面高度、一个高的（需要抬头/跳）
+  spawnTarget(-15, 18, 1.2)
+  spawnTarget(0, 13, 3.2)
+  spawnTarget(18, -2, 1.2)
 }
 
 function tickTargets() {
@@ -693,10 +1368,10 @@ function tickTargets() {
       tg.hp = 100
       tg.mesh.visible = true
     }
-    // 轻微上下浮动，增加命中难度
+    // 轻轻上下浮动 + 小幅摇摆（不整圈转，避免看起来像乱转的板子）
     if (tg.alive) {
-      tg.mesh.position.y = tg.y + Math.sin(t * 0.0022 + tg.x) * 0.25
-      tg.mesh.rotation.y = t * 0.0014
+      tg.mesh.position.y = tg.y + Math.sin(t * 0.0022 + tg.x) * 0.12
+      tg.mesh.rotation.y = Math.sin(t * 0.0009 + tg.z) * 0.35
     }
   }
 }
@@ -792,11 +1467,9 @@ function tryFire() {
 const wallMeshes = []
 function collectWalls() {
   wallMeshes.length = 0
-  scene.children.forEach(o => {
-    if (o.isMesh && o.geometry?.type === 'BoxGeometry') {
-      // 掩体和外墙都算遮挡
-      wallMeshes.push(o)
-    }
+  scene.traverse(o => {
+    // 用 userData.solid 标记哪些东西能挡子弹（不再依赖"是不是方块"）
+    if (o.isMesh && o.userData.solid === true) wallMeshes.push(o)
   })
 }
 
