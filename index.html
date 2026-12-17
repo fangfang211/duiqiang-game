@@ -14,6 +14,11 @@
     background:radial-gradient(ellipse at 50% 48%, rgba(0,0,0,0) 46%, rgba(8,6,4,0.42) 100%);}
   /* HUD */
   #hud{position:fixed;inset:0;pointer-events:none}
+  #compass{position:absolute;top:62px;left:50%;transform:translateX(-50%);width:300px;height:22px;overflow:hidden;background:rgba(13,17,23,.55);border:1px solid #30363d;border-radius:6px}
+  #compassStrip{position:absolute;left:0;top:0;height:100%;white-space:nowrap;font:11px ui-monospace,Consolas,monospace;color:#8b949e;will-change:transform}
+  #compassStrip span{display:inline-block;width:40px;text-align:center;line-height:20px}
+  #compassStrip span.dir{color:#58a6ff;font-weight:700;font-size:12px}
+  #compassNeedle{position:absolute;left:50%;top:1px;width:2px;height:18px;background:#58a6ff;opacity:.85}
   .topbar{position:absolute;top:12px;left:50%;transform:translateX(-50%);
     display:flex;gap:18px;align-items:center;background:rgba(13,17,23,.72);
     border:1px solid #30363d;border-radius:8px;padding:8px 20px;font-size:15px}
@@ -102,6 +107,7 @@
     <div><b id="deaths">0</b> <span class="scoreline">死亡</span></div>
     <div><b id="thits" style="color:#d29922">0</b> <span class="scoreline">打靶</span></div>
   </div>
+  <div id="compass"><div id="compassStrip"></div><div id="compassNeedle"></div></div>
   <div id="cross"><span class="hdot"></span><span class="hdot2"></span></div>
   <div id="vitals">
     <div class="row"><span>生命</span><span id="hpnum">100</span></div>
@@ -269,7 +275,16 @@ function audio() {
   if (actx.state === 'suspended') actx.resume()
   return actx
 }
-function noiseBurst(dur, vol, freqHigh) {
+function panOut(a, node, pan) {
+  if (pan && a.createStereoPanner) {
+    const p = a.createStereoPanner()
+    p.pan.value = clamp(pan, -1, 1)
+    node.connect(p); p.connect(a.destination)
+  } else {
+    node.connect(a.destination)
+  }
+}
+function noiseBurst(dur, vol, freqHigh, pan) {
   const a = audio(); if (!a) return
   const n = Math.floor(a.sampleRate * dur)
   const buf = a.createBuffer(1, n, a.sampleRate)
@@ -281,19 +296,32 @@ function noiseBurst(dur, vol, freqHigh) {
   const g = a.createGain()
   g.gain.setValueAtTime(vol, a.currentTime)
   g.gain.exponentialRampToValueAtTime(0.001, a.currentTime + dur)
-  src.connect(bp); bp.connect(g); g.connect(a.destination); src.start()
+  src.connect(bp); bp.connect(g); panOut(a, g, pan); src.start()
 }
-function tone(freq, dur, vol, type) {
+function tone(freq, dur, vol, type, pan) {
   const a = audio(); if (!a) return
   const o = a.createOscillator(); o.type = type || 'sine'; o.frequency.value = freq
   const g = a.createGain()
   g.gain.setValueAtTime(vol, a.currentTime)
   g.gain.exponentialRampToValueAtTime(0.001, a.currentTime + dur)
-  o.connect(g); g.connect(a.destination); o.start(); o.stop(a.currentTime + dur)
+  o.connect(g); panOut(a, g, pan); o.start(); o.stop(a.currentTime + dur)
 }
-function sfxShot() {
-  noiseBurst(0.09, 0.28, 1400)
-  tone(120, 0.07, 0.18, 'square')
+function sfxShot(pan, vol, wname) {
+  const v = vol == null ? 1 : vol
+  const p = pan || 0
+  const hi = wname === 'DMR' ? 1000 : wname === 'SMG' ? 2000 : 1400
+  noiseBurst(0.09, 0.28 * v, hi, p)
+  tone(wname === 'DMR' ? 90 : 120, 0.07, 0.18 * v, 'square', p)
+}
+function playRemoteShot(data) {
+  if (!data || !data.p || !me) return
+  const dx = data.p[0] - me.pos.x, dz = data.p[1] - me.pos.z
+  const dist = Math.hypot(dx, dz)
+  if (dist > 90) return
+  const rx = Math.cos(yaw), rz = -Math.sin(yaw)
+  const pan = dist > 0.01 ? clamp((dx * rx + dz * rz) / dist, -1, 1) * 0.85 : 0
+  const vol = clamp(1 - dist / 80, 0.06, 1)
+  sfxShot(pan, vol, data.w)
 }
 function sfxHit(head) {
   tone(head ? 1500 : 950, 0.06, 0.16, 'square')
@@ -1665,38 +1693,90 @@ function buildSnowOutpost() {
 }
 
 /* ============ 玩家 ============ */
-function makeAvatar(color) {
-  const g = new THREE.Group()
-  const uniform = new THREE.MeshStandardMaterial({ color: 0x2c3238, roughness: 0.9, metalness: 0.05 })
-  const dark = new THREE.MeshStandardMaterial({ color: 0x15191d, roughness: 0.85, metalness: 0.1 })
+function makeAvatar(accentColor) {
+  const g = new THREE.Group()          // 外层：位置 + 朝向（面朝本地 -Z）
+  const rig = new THREE.Group()        // 内层：死亡倒下、走动起伏
+  g.add(rig)
+
+  const uniform = new THREE.MeshStandardMaterial({ color: 0x2b3138, roughness: 0.88, metalness: 0.04 })
+  const uniform2 = new THREE.MeshStandardMaterial({ color: 0x22272d, roughness: 0.9, metalness: 0.04 })
   const vestMat = new THREE.MeshStandardMaterial({ color: 0x6b5d45, roughness: 0.95, metalness: 0 })
+  const dark = new THREE.MeshStandardMaterial({ color: 0x111417, roughness: 0.78, metalness: 0.18 })
   const skin = new THREE.MeshStandardMaterial({ color: 0xb58e6c, roughness: 0.8, metalness: 0 })
+  const accent = new THREE.MeshStandardMaterial({ color: accentColor || 0xc0562a, roughness: 0.8, metalness: 0.05 })
+  const gunMetal = new THREE.MeshStandardMaterial({ color: 0x1b1e22, roughness: 0.45, metalness: 0.8 })
 
-  // 腿
-  for (const sx of [-0.16, 0.16]) {
-    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.85, 0.24), dark)
-    leg.position.set(sx, 0.425, 0); g.add(leg)
+  const B = (w, h, d) => new THREE.BoxGeometry(w, h, d)
+  const add = (parent, geo, mat, x, y, z, rx, ry, rz) => {
+    const m = new THREE.Mesh(geo, mat)
+    m.position.set(x, y, z)
+    if (rx) m.rotation.x = rx
+    if (ry) m.rotation.y = ry
+    if (rz) m.rotation.z = rz
+    m.castShadow = true
+    parent.add(m)
+    return m
   }
-  // 躯干
-  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.62, 0.32), uniform)
-  torso.position.set(0, 1.16, 0); g.add(torso)
-  // 战术背心（亮橙，方便远距离辨认）
-  const vest = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.4, 0.36), vestMat)
-  vest.position.set(0, 1.22, 0.01); g.add(vest)
-  // 手臂
-  for (const sx of [-0.36, 0.36]) {
-    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.56, 0.18), uniform)
-    arm.position.set(sx, 1.18, 0); g.add(arm)
-  }
-  // 头 + 头盔
-  const head = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.3, 0.3), skin)
-  head.position.set(0, 1.7, 0); g.add(head)
-  const helmet = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.18, 0.36), dark)
-  helmet.position.set(0, 1.85, -0.01); g.add(helmet)
-  // 枪
-  const gun = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.12, 0.62), new THREE.MeshBasicMaterial({ color: 0x15191f }))
-  gun.position.set(0.3, 1.16, 0.36); g.add(gun)
 
+  // 髋 / 胸 / 战术背心 / 弹匣袋 / 背包（背包在 +Z，即背后）
+  add(rig, B(0.42, 0.2, 0.26), uniform2, 0, 0.96, 0)
+  add(rig, B(0.54, 0.5, 0.3), uniform, 0, 1.26, 0)
+  add(rig, B(0.58, 0.4, 0.34), vestMat, 0, 1.28, -0.01)
+  add(rig, B(0.4, 0.13, 0.07), dark, 0, 1.14, -0.21)
+  add(rig, B(0.36, 0.42, 0.17), uniform2, 0, 1.28, 0.24)
+  // 双肩识别色臂章
+  add(rig, B(0.1, 0.07, 0.3), accent, 0.31, 1.5, 0)
+  add(rig, B(0.1, 0.07, 0.3), accent, -0.31, 1.5, 0)
+  // 头 / 头盔 / 护目镜
+  add(rig, B(0.27, 0.27, 0.27), skin, 0, 1.68, 0)
+  add(rig, B(0.34, 0.19, 0.35), dark, 0, 1.83, 0.01)
+  add(rig, B(0.29, 0.07, 0.05), dark, 0, 1.68, -0.15)
+  // 脖子
+  add(rig, B(0.14, 0.1, 0.14), skin, 0, 1.55, 0)
+
+  // 右臂（持握把手）：上臂垂下，前臂向前伸
+  const armR = new THREE.Group(); armR.position.set(0.36, 1.46, 0); rig.add(armR)
+  add(armR, B(0.14, 0.34, 0.16), uniform, 0, -0.16, 0)
+  add(armR, B(0.12, 0.3, 0.14), uniform2, 0.02, -0.31, -0.17, -1.05)
+  add(armR, B(0.12, 0.12, 0.13), dark, 0.03, -0.39, -0.33)
+
+  // 左臂（托护木）
+  const armL = new THREE.Group(); armL.position.set(-0.36, 1.46, 0); rig.add(armL)
+  add(armL, B(0.14, 0.34, 0.16), uniform, 0, -0.16, 0)
+  add(armL, B(0.12, 0.3, 0.14), uniform2, 0.1, -0.3, -0.24, -1.15, 0, 0.5)
+  add(armL, B(0.12, 0.12, 0.13), dark, 0.2, -0.37, -0.45)
+
+  // 步枪：横在胸前，枪口朝 -Z
+  const gun = new THREE.Group(); gun.position.set(0.17, 1.25, -0.18); rig.add(gun)
+  add(gun, B(0.055, 0.09, 0.42), gunMetal, 0, 0, -0.12)
+  add(gun, B(0.05, 0.06, 0.3), vestMat, 0, 0.015, -0.46)       // 护木（沙色）
+  add(gun, B(0.026, 0.026, 0.28), gunMetal, 0, 0.02, -0.72)
+  add(gun, B(0.045, 0.09, 0.2), dark, 0, -0.02, 0.16)          // 枪托
+  add(gun, B(0.04, 0.14, 0.075), dark, 0, -0.11, -0.08, 0.15)  // 弹匣
+  add(gun, B(0.045, 0.11, 0.06), dark, 0, -0.09, 0.02, 0.3)    // 握把
+  add(gun, B(0.028, 0.05, 0.06), gunMetal, 0, 0.075, -0.26)    // 瞄具
+
+  // 双腿（髋关节组，绕 X 轴摆动；脚尖朝 -Z）
+  const legs = []
+  for (const sgn of [-1, 1]) {
+    const leg = new THREE.Group()
+    leg.position.set(sgn * 0.15, 0.92, 0)
+    rig.add(leg)
+    add(leg, B(0.19, 0.44, 0.22), uniform, 0, -0.22, 0)
+    add(leg, B(0.17, 0.4, 0.2), uniform2, 0, -0.62, 0.01)
+    add(leg, B(0.18, 0.1, 0.07), dark, 0, -0.46, -0.12)       // 护膝
+    add(leg, B(0.19, 0.13, 0.3), dark, 0, -0.85, -0.045)      // 靴
+    legs.push(leg)
+  }
+  // 胸挂/背心袋细节
+  add(rig, B(0.16, 0.12, 0.06), uniform2, -0.14, 1.22, -0.18)
+  add(rig, B(0.16, 0.12, 0.06), uniform2, 0.14, 1.22, -0.18)
+
+  g.userData.rig = rig
+  g.userData.legL = legs[0]
+  g.userData.legR = legs[1]
+  g.userData.armL = armL
+  g.userData.armR = armR
   g.traverse(o => { if (o.isMesh) o.castShadow = true })
   return g
 }
@@ -1780,6 +1860,8 @@ function buildViewModel() {
   vmGun.position.set(0.17, -0.16, -0.40)
   camera.add(vmGun)
   scene.add(camera)          // 相机加进场景才会渲染它的子物体
+  muzzleLight = new THREE.PointLight(0xffb060, 0, 14, 2)
+  scene.add(muzzleLight)
 }
 
 let ads = false
@@ -1838,6 +1920,12 @@ function flashMuzzle() {
   vmFlash.material.opacity = 0.95
   vmFlash.rotation.z = Math.random() * Math.PI
   vmKick = 1
+  if (muzzleLight && vmGun) {
+    vmGun.updateWorldMatrix(true, false)
+    const p = new THREE.Vector3(0, -0.065, -0.93).applyMatrix4(vmGun.matrixWorld)
+    muzzleLight.position.copy(p)
+    muzzleLight.intensity = 7
+  }
 }
 
 /* ============ 输入 ============ */
@@ -2085,6 +2173,9 @@ function tryFire() {
   $('#ammo').textContent = me.ammo + ' / ∞'
   sfxShot()
   flashMuzzle()
+  shake = Math.min(1.1, shake + 0.22)
+  // 广播枪声（其他玩家听见方向/距离）
+  netSend.shot?.({ p: [me.pos.x, me.pos.z], w: WEAPON.name }).catch(() => {})
 
   // 后坐力：抬枪口（垂直 + 随机水平），随后在 loop 里自动回落
   pitch += WEAPON.recoilV
@@ -2104,10 +2195,16 @@ function tryFire() {
   me.spray = Math.min(me.spray + 1, 8)      // 连发越久越散
   const origin = camera.position.clone()
   const raycaster = new THREE.Raycaster(origin, dir, 0, WEAPON.range)
+  // 枪口世界坐标（画曳光弹用）
+  let muzzle = origin.clone()
+  if (vmGun) {
+    vmGun.updateWorldMatrix(true, false)
+    muzzle = new THREE.Vector3(0, -0.065, -0.93).applyMatrix4(vmGun.matrixWorld)
+  }
   // 收集所有可命中的东西：活着的练习靶 + 活着的玩家身体部件
   const hitables = []
   for (const tg of practiceTargets) if (tg.alive) hitables.push(tg.mesh)
-  for (const p of players.values()) if (p.alive) hitables.push(...p.mesh.children)
+  for (const p of players.values()) if (p.alive) hitables.push(...(p.hitMeshes || p.mesh.children))
   const hits = raycaster.intersectObjects(hitables, false)
   const wallHits = raycaster.intersectObjects(wallMeshes, false)
 
@@ -2117,26 +2214,34 @@ function tryFire() {
     // ① 先看是不是练习靶
     const tg = practiceTargets.find(t => t.mesh === firstHit.object)
     if (tg) {
+      spawnTracer(muzzle, firstHit.point)
       hitTarget(tg, damageAt(firstHit.distance, false))
       return
     }
     // ② 再看是不是玩家
     let victimPid = null
     for (const [pid, p] of players) {
-      if (p.mesh.children.includes(firstHit.object)) { victimPid = pid; break }
+      const parts = p.hitMeshes || p.mesh.children
+      if (parts.includes(firstHit.object)) { victimPid = pid; break }
     }
     if (victimPid) {
       // 头部判定：命中高度高于 1.5m 视为爆头
       const isHead = firstHit.point.y > 1.5
       const dist = firstHit.distance
       const dmg = damageAt(dist, isHead)
+      spawnTracer(muzzle, firstHit.point)
+      // 命中血雾
+      spawnFxParticles(firstHit.point, { n: 7, color: 0x8f1d18, speed: 2.2, life: 0.45, gravity: 9, dir: dir.clone().multiplyScalar(0.4) })
       hitRemote(victimPid, dmg, isHead, dist)
       return
     }
   }
-  // 打空：墙上有弹痕（用短命的小方块表示）
+  // 打空：墙上扬尘/火花，空旷处一条曳光
   if (wallHits.length && wallHits[0].distance < 80) {
+    spawnTracer(muzzle, wallHits[0].point)
     spark(wallHits[0].point)
+  } else {
+    spawnTracer(muzzle, origin.clone().addScaledVector(dir, Math.min(WEAPON.range, 70)))
   }
 }
 
@@ -2149,12 +2254,68 @@ function collectWalls() {
   })
 }
 
+/* ============ 特效：曳光弹 / 血雾 / 扬尘 / 枪口闪光 ============ */
+const fxList = []
+const tracerList = []
+let fxGeo = null
+let muzzleLight = null
+let shake = 0
+
+function spawnFxParticles(origin, o) {
+  if (!fxGeo) fxGeo = new THREE.BoxGeometry(0.05, 0.05, 0.05)
+  const n = o.n || 6
+  const dir = o.dir
+  for (let i = 0; i < n; i++) {
+    const mat = new THREE.MeshBasicMaterial({ color: o.color != null ? o.color : 0xbbbbbb, transparent: true, opacity: 0.95, depthWrite: false })
+    const m = new THREE.Mesh(fxGeo, mat)
+    m.position.copy(origin)
+    const sc = (o.size || 0.05) / 0.05 * (0.6 + Math.random() * 0.9)
+    m.scale.setScalar(sc)
+    const sp = (o.speed || 2) * (0.4 + Math.random() * 0.9)
+    m.userData.vel = new THREE.Vector3((Math.random() - .5) * sp, (Math.random() * .8 + .15) * sp, (Math.random() - .5) * sp)
+    if (dir) { m.userData.vel.x += dir.x * sp; m.userData.vel.y += dir.y * sp; m.userData.vel.z += dir.z * sp }
+    m.userData.life = (o.life || 0.5) * (0.7 + Math.random() * 0.6)
+    m.userData.maxLife = m.userData.life
+    m.userData.grav = o.gravity != null ? o.gravity : 9
+    scene.add(m)
+    fxList.push(m)
+  }
+}
+
+function spawnTracer(from, to) {
+  const geo = new THREE.BufferGeometry().setFromPoints([from, to])
+  const mat = new THREE.LineBasicMaterial({ color: 0xffe0a0, transparent: true, opacity: 0.9, depthWrite: false })
+  const line = new THREE.Line(geo, mat)
+  scene.add(line)
+  tracerList.push({ line, mat, life: 0.07, maxLife: 0.07 })
+}
+
+function updateFx(dt) {
+  for (let i = fxList.length - 1; i >= 0; i--) {
+    const m = fxList[i]
+    const v = m.userData.vel
+    v.y -= m.userData.grav * dt
+    m.position.addScaledVector(v, dt)
+    m.userData.life -= dt
+    m.material.opacity = Math.max(0, m.userData.life / m.userData.maxLife)
+    if (m.userData.life <= 0) { scene.remove(m); m.material.dispose(); fxList.splice(i, 1) }
+  }
+  for (let i = tracerList.length - 1; i >= 0; i--) {
+    const tr = tracerList[i]
+    tr.life -= dt
+    tr.mat.opacity = Math.max(0, tr.life / tr.maxLife) * 0.9
+    if (tr.life <= 0) { scene.remove(tr.line); tr.line.geometry.dispose(); tr.mat.dispose(); tracerList.splice(i, 1) }
+  }
+  if (muzzleLight && muzzleLight.intensity > 0) {
+    muzzleLight.intensity = Math.max(0, muzzleLight.intensity - dt * 80)
+  }
+  if (shake > 0) shake = Math.max(0, shake - dt * 6)
+}
+
 function spark(point) {
-  const m = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.06, 0.06),
-    new THREE.MeshBasicMaterial({ color: 0xd29922 }))
-  m.position.copy(point)
-  scene.add(m)
-  setTimeout(() => { scene.remove(m); m.geometry.dispose(); m.material.dispose() }, 900)
+  // 命中墙面：火花 + 灰尘
+  spawnFxParticles(point, { n: 5, color: 0xffd27a, speed: 3.2, life: 0.25, gravity: 10 })
+  spawnFxParticles(point, { n: 4, color: 0xa89a86, speed: 1.1, life: 0.55, gravity: 1 })
 }
 
 /* ============ P2P ============ */
@@ -2194,10 +2355,13 @@ async function startRoom(code, isCreator) {
   const hitAct = room.makeAction('hit')     // 命中上报
   const startAct = room.makeAction('start') // 开局广播
   const mapAct = room.makeAction('map')     // 地图同步
+  const shotAct = room.makeAction('shot')   // 远端枪声
   netSend.pos = posAct.send
   netSend.hit = hitAct.send
   netSend.start = startAct.send
   netSend.map = mapAct.send
+  netSend.shot = shotAct.send
+  shotAct.onMessage((data) => { playRemoteShot(data) })
 
   mapAct.onMessage((data) => {
     if (!data || !MAPS[data.m]) return
@@ -2230,6 +2394,7 @@ async function startRoom(code, isCreator) {
       updateHp()
       $('#hurt').style.opacity = '1'
       sfxHurt()
+      shake = Math.max(shake, 1.2)
       setTimeout(() => $('#hurt').style.opacity = '0', 220)
       if (me.hp <= 0) die(data.a || peerId)
     }
@@ -2306,17 +2471,21 @@ async function startRoom(code, isCreator) {
 
 function addRemote(peerId, userId) {
   if (players.has(peerId)) return
-  const color = 0x58a6ff + ((players.size * 997) % 0x0f0f0f)
-  const mesh = makeAvatar(0x5b7c9e)
+  const ACCENTS = [0xd0562a, 0x3f8fc4, 0xd4a02a, 0x7fbf4d, 0xc44d7a, 0x8e6fd8]
+  const mesh = makeAvatar(ACCENTS[players.size % ACCENTS.length])
   mesh.position.set((Math.random() - .5) * 30, 0, (Math.random() - .5) * 20)
   scene.add(mesh)
+  // 缓存所有可命中的子网格（新模型有嵌套 group，不能再只看 mesh.children）
+  const hitMeshes = []
+  mesh.traverse(o => { if (o.isMesh) hitMeshes.push(o) })
   players.set(peerId, {
-    mesh,
+    mesh, hitMeshes,
     pos: [mesh.position.x, mesh.position.z],
     // 关键：必须是数组 [x, z]，与 pos 广播的数据格式一致
     targetPos: [mesh.position.x, mesh.position.z],
     targetYaw: 0, hp: HP_MAX, alive: true, kills: 0, deaths: 0, lastT: now(), rtt: null,
     userId,
+    walkPhase: 0, walkAmt: 0, animX: mesh.position.x, animZ: mesh.position.z,
   })
   updateWaitHint()
 }
@@ -2600,11 +2769,17 @@ function loop() {
   if (!wasAir && !me.onGround && me.pos.y > 0) sfxJump()
 
   // 自己位置 → 相机
-  if (!locked && running) { /* 未锁定时也能转视角？不，保持 */ }
   camera.position.set(me.pos.x, EYE_H + me.pos.y, me.pos.z)
   camera.rotation.set(pitch, yaw, 0, 'YXZ')
+  // 开火/受击时的轻微镜头抖动
+  if (shake > 0) {
+    camera.rotation.x += (Math.random() - .5) * 0.014 * shake
+    camera.rotation.y += (Math.random() - .5) * 0.014 * shake
+    camera.rotation.z = (Math.random() - .5) * 0.03 * shake
+  }
+  updateCompass()
 
-  // 远端插值
+  // 远端插值 + 人物动画（摆腿、身体起伏、死亡倒下）
   for (const p of players.values()) {
     if (Array.isArray(p.targetPos) && Number.isFinite(p.targetPos[0]) && Number.isFinite(p.targetPos[1])) {
       const a = clamp(dt * 1000 / INTERP_MS, 0.15, 1)
@@ -2613,9 +2788,30 @@ function loop() {
       p.mesh.position.z = Number.isFinite(cz) ? cz + (p.targetPos[1] - cz) * a : p.targetPos[1]
     }
     p.mesh.rotation.y = p.targetYaw ?? 0
-    p.mesh.visible = p.alive
+    // 速度 → 步频
+    const mvx = p.mesh.position.x - (p.animX ?? p.mesh.position.x)
+    const mvz = p.mesh.position.z - (p.animZ ?? p.mesh.position.z)
+    p.animX = p.mesh.position.x; p.animZ = p.mesh.position.z
+    const spd = Math.hypot(mvx, mvz) / Math.max(dt, 0.001)
+    const walkTarget = p.alive ? clamp(spd / 6, 0, 1.3) : 0
+    p.walkAmt = (p.walkAmt || 0) + (walkTarget - (p.walkAmt || 0)) * Math.min(1, dt * 8)
+    if (p.alive) p.walkPhase = (p.walkPhase || 0) + dt * (3.5 + spd * 1.5)
+    const ud = p.mesh.userData
+    if (ud.legL && ud.legR) {
+      const sw = Math.sin(p.walkPhase || 0) * 0.68 * (p.walkAmt || 0)
+      ud.legL.rotation.x = sw
+      ud.legR.rotation.x = -sw
+    }
+    if (ud.rig) {
+      const targetRot = p.alive ? 0 : 1.45
+      ud.rig.rotation.x += (targetRot - ud.rig.rotation.x) * Math.min(1, dt * 9)
+      ud.rig.position.y = p.alive ? Math.abs(Math.sin(p.walkPhase || 0)) * 0.035 * (p.walkAmt || 0) : 0
+    }
+    // 死亡也保持可见（倒地动画），不再直接隐藏
+    p.mesh.visible = true
   }
 
+  updateFx(dt)
   renderer.render(scene, camera)
 }
 
@@ -2649,6 +2845,30 @@ function showBlocker(reason) {
         protocol = ${location.protocol}
       </div>
     </div>`
+}
+
+/* ============ 罗盘 ============ */
+let compassStrip = null
+function initCompass() {
+  compassStrip = document.getElementById('compassStrip')
+  if (!compassStrip) return
+  const labels = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW']
+  let html = ''
+  for (let rev = 0; rev < 3; rev++) {
+    for (let d = 0; d < 360; d += 15) {
+      const isCard = d % 45 === 0
+      const label = isCard ? labels[Math.round(d / 45) % 8] : '·'
+      html += '<span class="' + (isCard ? 'dir' : '') + '">' + label + '</span>'
+    }
+  }
+  compassStrip.innerHTML = html
+}
+function updateCompass() {
+  if (!compassStrip) return
+  const heading = ((-yaw * 180 / Math.PI) % 360 + 360) % 360
+  const pxPerDeg = 40 / 15
+  const shift = 150 - 960 - heading * pxPerDeg
+  compassStrip.style.transform = 'translateX(' + shift + 'px)'
 }
 
 /* ============ 地图选择 UI ============ */
@@ -2715,6 +2935,7 @@ async function boot() {
   }
 
   // 地图选择按钮就绪
+  initCompass()
   initMapUI()
   updateMapUI()
 
@@ -2837,7 +3058,7 @@ window.__game = {
     const rc = new THREE.Raycaster(camera.position.clone(), dir, 0, WEAPON.range)
     const liveT = []
     for (const tg of practiceTargets) if (tg.alive) liveT.push({ type: 'target', mesh: tg.mesh })
-    for (const p of players.values()) if (p.alive) for (const ch of p.mesh.children) liveT.push({ type: 'player', mesh: ch })
+    for (const p of players.values()) if (p.alive) for (const ch of (p.hitMeshes || p.mesh.children)) liveT.push({ type: 'player', mesh: ch })
     const objs = liveT.map(o => o.mesh)
     const hits = rc.intersectObjects([...objs, ...wallMeshes], false)
     return hits.slice(0, 4).map(h => {
