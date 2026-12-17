@@ -865,6 +865,12 @@ function buildTextures() {
   TEX.snow = canvasTex(snowCanvas())
   TEX.camo = canvasTex(camoCanvas())
   TEX.webbing = canvasTex(webbingCanvas())
+  // 脚底接触阴影（径向渐变）
+  const bc = mkCanvas(64, 64), bx = bc.getContext('2d')
+  const bg = bx.createRadialGradient(32, 32, 2, 32, 32, 32)
+  bg.addColorStop(0, 'rgba(0,0,0,0.75)'); bg.addColorStop(0.55, 'rgba(0,0,0,0.45)'); bg.addColorStop(1, 'rgba(0,0,0,0)')
+  bx.fillStyle = bg; bx.fillRect(0, 0, 64, 64)
+  TEX.blob = canvasTex(bc)
   TEX.concrete = canvasTex(concreteCanvas())
   TEX.ground = canvasTex(groundCanvas())
   TEX.brick = canvasTex(brickCanvas())
@@ -1745,27 +1751,87 @@ function buildSnowOutpost() {
 }
 
 /* ============ 玩家 ============ */
+/* ============ 人物几何工具：圆角盒 / 共享几何缓存 ============ */
+function roundedBoxGeo(w, h, d, r) {
+  r = Math.min(r || 0.02, w / 2, h / 2, d / 2, 0.12)
+  const b = Math.min(r, 0.045)
+  const sw = Math.max(0.005, w - 2 * b), sh = Math.max(0.005, h - 2 * b)
+  const rad = Math.max(0.001, Math.min(r, sw / 2, sh / 2))
+  const x = -sw / 2, y = -sh / 2
+  const shp = new THREE.Shape()
+  shp.moveTo(x + rad, y)
+  shp.lineTo(x + sw - rad, y)
+  shp.quadraticCurveTo(x + sw, y, x + sw, y + rad)
+  shp.lineTo(x + sw, y + sh - rad)
+  shp.quadraticCurveTo(x + sw, y + sh, x + sw - rad, y + sh)
+  shp.lineTo(x + rad, y + sh)
+  shp.quadraticCurveTo(x, y + sh, x, y + sh - rad)
+  shp.lineTo(x, y + rad)
+  shp.quadraticCurveTo(x, y, x + rad, y)
+  const depth = Math.max(0.005, d - 2 * b)
+  const g = new THREE.ExtrudeGeometry(shp, { depth, bevelEnabled: true, bevelThickness: b, bevelSize: b, bevelSegments: 2, curveSegments: 3, steps: 1 })
+  g.translate(0, 0, -depth / 2)
+  g.computeVertexNormals()
+  return g
+}
+const avGeoCache = new Map()
+function avGeo(key, make) {
+  let g = avGeoCache.get(key)
+  if (!g) { g = make(); avGeoCache.set(key, g) }
+  return g
+}
+function RB(w, h, d, r) { r = r || 0.02; return avGeo('rb:' + [w, h, d, r].join(','), () => roundedBoxGeo(w, h, d, r)) }
+function CapG(r, len) { return avGeo('cap:' + r + ',' + len, () => new THREE.CapsuleGeometry(r, len, 6, 12)) }
+function SphG(r, ws, hs) { ws = ws || 14; hs = hs || 10; return avGeo('sph:' + r + ',' + ws + ',' + hs, () => new THREE.SphereGeometry(r, ws, hs)) }
+function CylG(rt, rb, h, seg) { seg = seg || 12; return avGeo('cyl:' + [rt, rb, h, seg].join(','), () => new THREE.CylinderGeometry(rt, rb, h, seg)) }
+function TorusG(r, t, rs, ts, arc) { return avGeo('tor:' + [r, t, rs, ts, arc].join(','), () => new THREE.TorusGeometry(r, t, rs, ts, arc)) }
+function PlaneG(w, h) { return avGeo('plane:' + w + ',' + h, () => new THREE.PlaneGeometry(w, h)) }
+
+function loftGeo(rings, seg, key) {
+  return avGeo(key || 'loft:' + seg + ':' + rings.map(r => [r.y, r.rx, r.rz, r.x || 0, r.z || 0].join('/')).join('|'), () => {
+    seg = seg || 14
+    const pos = [], uv = [], idx = []
+    rings.forEach((r, ri) => {
+      for (let i = 0; i <= seg; i++) {
+        const a = i / seg * Math.PI * 2
+        pos.push((r.x || 0) + Math.sin(a) * r.rx, r.y, (r.z || 0) + Math.cos(a) * r.rz)
+        uv.push(i / seg, ri / (rings.length - 1))
+      }
+    })
+    for (let ri = 0; ri < rings.length - 1; ri++) {
+      for (let i = 0; i < seg; i++) {
+        const a = ri * (seg + 1) + i, b = a + seg + 1
+        idx.push(a, a + 1, b, a + 1, b + 1, b)
+      }
+    }
+    const g = new THREE.BufferGeometry()
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2))
+    g.setIndex(idx)
+    g.computeVertexNormals()
+    return g
+  })
+}
+
 function makeAvatar(accentColor) {
   const g = new THREE.Group()          // 外层：位置 + 朝向（面朝本地 -Z）
-  const rig = new THREE.Group()        // 内层：走动起伏 / 死亡倒下 / 待机呼吸
+  const rig = new THREE.Group()        // 内层：整体起伏 / 死亡倒下 / 待机呼吸
+  rig.scale.setScalar(0.96)
   g.add(rig)
 
-  const camo = new THREE.MeshStandardMaterial({ map: tex('camo', 2, 2), roughness: 0.93, metalness: 0.02 })
-  const camoDark = new THREE.MeshStandardMaterial({ map: tex('camo', 2, 2), roughness: 0.95, metalness: 0.02, color: 0xcfcfc8 })
-  const vestMat = new THREE.MeshStandardMaterial({ map: tex('webbing', 2, 2), roughness: 0.95, metalness: 0.02 })
-  const helmetMat = new THREE.MeshStandardMaterial({ map: tex('camo', 3, 2), roughness: 0.9, metalness: 0.03, color: 0xa9ad9f })
-  const dark = new THREE.MeshStandardMaterial({ color: 0x14171a, roughness: 0.76, metalness: 0.18 })
-  const gear = new THREE.MeshStandardMaterial({ color: 0x2c2b27, roughness: 0.88, metalness: 0.05 })
+  const camo = new THREE.MeshStandardMaterial({ map: tex('camo', 2, 2), roughness: 0.92, metalness: 0.02, color: 0xb2b5a6 })
+  const camoDark = new THREE.MeshStandardMaterial({ map: tex('camo', 2, 2), roughness: 0.95, metalness: 0.02, color: 0x9b9e91 })
+  const vestMat = new THREE.MeshStandardMaterial({ map: tex('webbing', 2, 2), roughness: 0.95, metalness: 0.02, color: 0xd6cab0 })
+  const helmetMat = new THREE.MeshStandardMaterial({ map: tex('camo', 3, 2), roughness: 0.88, metalness: 0.04, color: 0xa8ac9e })
+  const dark = new THREE.MeshStandardMaterial({ color: 0x111417, roughness: 0.72, metalness: 0.22 })
+  const gear = new THREE.MeshStandardMaterial({ color: 0x272622, roughness: 0.88, metalness: 0.05 })
   const skin = new THREE.MeshStandardMaterial({ color: 0xb58e6c, roughness: 0.8, metalness: 0 })
   const accent = new THREE.MeshStandardMaterial({ color: accentColor || 0xc0562a, roughness: 0.8, metalness: 0.05 })
-  const gunMetal = new THREE.MeshStandardMaterial({ color: 0x1b1e22, roughness: 0.45, metalness: 0.8 })
-  const lensMat = new THREE.MeshStandardMaterial({ color: 0x101a22, roughness: 0.15, metalness: 0.6 })
-  const bandMat = new THREE.MeshStandardMaterial({ color: 0x1a1d20, roughness: 0.9, side: THREE.DoubleSide })
+  const gunMetal = new THREE.MeshStandardMaterial({ color: 0x191c20, roughness: 0.42, metalness: 0.82 })
+  const tanPoly = new THREE.MeshStandardMaterial({ color: 0x6a6048, roughness: 0.88, metalness: 0.03 })
+  const lensMat = new THREE.MeshStandardMaterial({ color: 0x0d161d, roughness: 0.12, metalness: 0.65 })
+  const bandMat = new THREE.MeshStandardMaterial({ color: 0x191c1f, roughness: 0.9, side: THREE.DoubleSide })
 
-  const B = (w, h, d) => new THREE.BoxGeometry(w, h, d)
-  const S = (r, ws, hs) => new THREE.SphereGeometry(r, ws || 10, hs || 8)
-  const Cy = (rt, rb, h, seg) => new THREE.CylinderGeometry(rt, rb, h, seg || 10)
-  const Cap = (r, len, cs, rs) => new THREE.CapsuleGeometry(r, len, cs || 4, rs || 8)
   const add = (parent, geo, mat, x, y, z, rx, ry, rz) => {
     const m = new THREE.Mesh(geo, mat)
     m.position.set(x, y, z)
@@ -1776,117 +1842,187 @@ function makeAvatar(accentColor) {
     parent.add(m)
     return m
   }
+  const S = seg => seg || 16
 
-  // —— 骨盆 / 腰带 / 胸腹 ——
-  add(rig, B(0.36, 0.2, 0.24), camoDark, 0, 0.95, 0)
-  add(rig, B(0.39, 0.07, 0.27), gear, 0, 1.04, 0)
-  add(rig, B(0.1, 0.06, 0.03), dark, 0, 1.04, -0.145)             // 腰带扣
-  add(rig, B(0.48, 0.46, 0.27), camo, 0, 1.28, 0)
-  // 战术背心（前后板 + 3 个弹匣袋 + 侧围）
-  add(rig, B(0.46, 0.36, 0.3), vestMat, 0, 1.3, -0.005)
-  add(rig, B(0.36, 0.3, 0.05), vestMat, 0, 1.32, -0.175)
-  add(rig, B(0.34, 0.28, 0.04), vestMat, 0, 1.31, 0.175)
-  for (const px of [-0.14, 0, 0.14]) add(rig, B(0.11, 0.13, 0.07), vestMat, px, 1.17, -0.215)
-  add(rig, B(0.2, 0.12, 0.08), gear, 0.0, 1.14, 0.215)             // 腰包
-  // 肩部
-  for (const sgn of [-1, 1]) add(rig, S(0.115, 9, 7), camo, sgn * 0.29, 1.45, 0)
-  // 背心织带横条（视觉层次）
-  for (let i = 0; i < 3; i++) add(rig, B(0.045, 0.03, 0.045), gear, -0.22, 1.28 - i * 0.07, -0.175)
-  // 肩挂电台 + 天线
-  add(rig, B(0.075, 0.15, 0.045), dark, -0.25, 1.4, -0.09)
-  add(rig, Cy(0.008, 0.008, 0.3, 5), dark, -0.28, 1.58, -0.06)
-  // 背包 + 顶部睡袋卷
-  add(rig, B(0.34, 0.4, 0.16), camoDark, 0, 1.28, 0.24)
-  add(rig, Cy(0.07, 0.07, 0.34, 8), gear, 0, 1.54, 0.24, 0, 0, Math.PI / 2)
-  add(rig, B(0.08, 0.38, 0.02), gear, -0.17, 1.34, 0.17)
-  add(rig, B(0.08, 0.38, 0.02), gear, 0.17, 1.34, 0.17)
+  // ===== 接触阴影（贴地圆片）=====
+  const blob = new THREE.Mesh(PlaneG(1.35, 1.35),
+    new THREE.MeshBasicMaterial({ map: TEX.blob, transparent: true, opacity: 0.55, depthWrite: false }))
+  blob.rotation.x = -Math.PI / 2
+  blob.position.set(0, 0.015, 0)
+  blob.userData.noHit = true
+  blob.renderOrder = 1
+  g.add(blob)
 
-  // —— 脖子 / 头 / 面罩 / 护目镜 / 头盔 ——
-  add(rig, Cy(0.06, 0.07, 0.12, 8), skin, 0, 1.57, 0)
-  const head = add(rig, S(0.108, 12, 10), skin, 0, 1.7, 0)
-  head.scale.set(1, 1.1, 1.02)
-  // 下半脸面罩
-  add(rig, new THREE.SphereGeometry(0.114, 12, 8, 0, Math.PI * 2, Math.PI * 0.52, Math.PI * 0.48), bandMat, 0, 1.7, 0)
-  // 护目镜 + 镜片 + 头带
-  add(rig, B(0.21, 0.075, 0.05), dark, 0, 1.74, -0.09)
-  add(rig, B(0.18, 0.048, 0.02), lensMat, 0, 1.74, -0.118)
-  add(rig, B(0.04, 0.06, 0.025), gear, 0, 1.74, -0.115)           // 鼻梁
-  add(rig, new THREE.CylinderGeometry(0.118, 0.118, 0.036, 12, 1, true), bandMat, 0, 1.74, 0)
-  // 头盔（半球 + 帽沿）
-  const helm = add(rig, new THREE.SphereGeometry(0.148, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.58), helmetMat, 0, 1.765, 0.006)
-  helm.scale.set(1.06, 0.98, 1.1)
-  add(rig, new THREE.TorusGeometry(0.152, 0.018, 6, 18, Math.PI), helmetMat, 0, 1.775, 0.006, Math.PI / 2)
-  // 头盔导轨 + 夜视仪底座 + 后部配重
-  add(rig, B(0.028, 0.036, 0.13), dark, -0.16, 1.8, 0)
-  add(rig, B(0.028, 0.036, 0.13), dark, 0.16, 1.8, 0)
-  add(rig, B(0.075, 0.06, 0.03), gear, 0, 1.83, -0.15)
-  add(rig, B(0.09, 0.06, 0.035), gear, 0, 1.8, 0.15)
-  // 降噪耳机 + 麦克风杆
-  for (const sgn of [-1, 1]) add(rig, Cy(0.042, 0.048, 0.04, 10), dark, sgn * 0.138, 1.7, 0.012, 0, 0, Math.PI / 2)
-  add(rig, B(0.01, 0.01, 0.11), dark, 0.085, 1.66, -0.115, 0.35, -0.35)
+  // ===== 骨盆（放样曲面）=====
+  add(rig, loftGeo([
+    { y: 0.86, rx: 0.15, rz: 0.1 },
+    { y: 0.93, rx: 0.185, rz: 0.125 },
+    { y: 1.0, rx: 0.172, rz: 0.116 },
+    { y: 1.07, rx: 0.16, rz: 0.108 },
+  ], 16), camoDark, 0, 0, 0)
+  // 腰带（环形）
+  add(rig, loftGeo([
+    { y: 1.035, rx: 0.18, rz: 0.122 },
+    { y: 1.075, rx: 0.186, rz: 0.127 },
+    { y: 1.115, rx: 0.178, rz: 0.12 },
+  ], 16), gear, 0, 0, 0)
+  add(rig, RB(0.09, 0.05, 0.03, 0.012), dark, 0, 1.075, -0.132)
+  add(rig, RB(0.15, 0.1, 0.065, 0.025), gear, -0.15, 1.0, 0.13)
+  add(rig, RB(0.1, 0.17, 0.08, 0.025), dark, 0.19, 0.96, 0.08)
 
-  // —— 手臂（持枪姿态）——
-  const armR = new THREE.Group(); armR.position.set(0.35, 1.44, 0); rig.add(armR)
-  add(armR, B(0.13, 0.09, 0.15), accent, 0, -0.05, 0)              // 识别色臂章
-  add(armR, Cap(0.062, 0.2, 4, 8), camo, 0, -0.18, 0)
-  add(armR, Cap(0.055, 0.2, 4, 8), camo, 0.02, -0.32, -0.17, -1.05)
-  add(armR, B(0.11, 0.11, 0.12), dark, 0.03, -0.39, -0.33)        // 手套
-  add(armR, B(0.08, 0.15, 0.085), gear, 0.03, -0.34, -0.25, 0.5)  // 护腕
+  // ===== 躯干组 =====
+  const torso = new THREE.Group(); torso.position.set(0, 0.98, 0); rig.add(torso)
+  // 躯干主体：腰细肩宽的放样曲面
+  add(torso, loftGeo([
+    { y: 0.0, rx: 0.16, rz: 0.108 },
+    { y: 0.1, rx: 0.168, rz: 0.112 },
+    { y: 0.24, rx: 0.2, rz: 0.126 },
+    { y: 0.38, rx: 0.235, rz: 0.145 },
+    { y: 0.48, rx: 0.255, rz: 0.148 },
+    { y: 0.56, rx: 0.2, rz: 0.125 },
+    { y: 0.63, rx: 0.1, rz: 0.09 },
+  ], 18), camo, 0, 0, 0)
+  // 战术背心：环抱躯干的护甲 + 前后防弹板 + 侧围 + 弹匣袋
+  add(torso, loftGeo([
+    { y: 0.22, rx: 0.2, rz: 0.13 },
+    { y: 0.3, rx: 0.207, rz: 0.134 },
+    { y: 0.4, rx: 0.243, rz: 0.152 },
+    { y: 0.49, rx: 0.238, rz: 0.15 },
+  ], 18), vestMat, 0, 0, 0)
+  add(torso, RB(0.3, 0.26, 0.05, 0.03), vestMat, 0, 0.42, -0.168)
+  add(torso, RB(0.3, 0.25, 0.045, 0.03), vestMat, 0, 0.41, 0.168)
+  for (const px of [-0.13, 0, 0.13]) add(torso, RB(0.095, 0.12, 0.07, 0.022), vestMat, px, 0.27, -0.205)
+  for (const sx of [-0.15, 0.15]) add(torso, RB(0.055, 0.26, 0.02, 0.01), dark, sx, 0.48, -0.145)
+  // 肩
+  for (const sx of [-1, 1]) add(torso, SphG(0.092, 14, 10), camo, sx * 0.275, 0.49, 0)
+  // 电台 + 天线
+  add(torso, RB(0.07, 0.14, 0.045, 0.018), dark, -0.265, 0.55, -0.05, 0, 0, -0.12)
+  add(torso, CylG(0.006, 0.006, 0.3, 6), dark, -0.305, 0.74, -0.03, 0, 0, -0.06)
+  // 背包 + 睡袋卷 + 背带
+  add(torso, RB(0.3, 0.36, 0.15, 0.06), camoDark, 0, 0.42, 0.22)
+  add(torso, CapG(0.058, 0.22), gear, 0, 0.63, 0.22, 0, 0, Math.PI / 2)
+  add(torso, RB(0.06, 0.3, 0.022, 0.01), gear, -0.15, 0.45, 0.155)
+  add(torso, RB(0.06, 0.3, 0.022, 0.01), gear, 0.15, 0.45, 0.155)
+  // 颈部
+  add(torso, CylG(0.06, 0.072, 0.13, 10), skin, 0, 0.65, 0)
 
-  const armL = new THREE.Group(); armL.position.set(-0.35, 1.44, 0); rig.add(armL)
-  add(armL, B(0.13, 0.09, 0.15), accent, 0, -0.05, 0)
-  add(armL, Cap(0.062, 0.2, 4, 8), camo, 0, -0.18, 0)
-  add(armL, Cap(0.055, 0.2, 4, 8), camo, 0.1, -0.3, -0.24, -1.15, 0, 0.5)
-  add(armL, B(0.11, 0.11, 0.12), dark, 0.2, -0.37, -0.45)
+  // ===== 头部组 =====
+  const headG = new THREE.Group(); headG.position.set(0, 0.64, 0); torso.add(headG)
+  const head = add(headG, SphG(0.108, 16, 12), skin, 0, 0.12, 0)
+  head.scale.set(1, 1.12, 1.04)
+  add(headG, avGeo('face-mask', () => new THREE.SphereGeometry(0.114, 14, 8, 0, Math.PI * 2, Math.PI * 0.52, Math.PI * 0.48)), bandMat, 0, 0.12, 0)
+  add(headG, RB(0.2, 0.07, 0.05, 0.02), dark, 0, 0.16, -0.088)
+  add(headG, RB(0.17, 0.045, 0.018, 0.01), lensMat, 0, 0.16, -0.114)
+  add(headG, RB(0.035, 0.055, 0.025, 0.008), gear, 0, 0.16, -0.112)
+  add(headG, avGeo('goggle-band', () => new THREE.CylinderGeometry(0.114, 0.114, 0.034, 14, 1, true)), bandMat, 0, 0.16, 0)
+  const helm = add(headG, avGeo('helmet', () => new THREE.SphereGeometry(0.145, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.58)), helmetMat, 0, 0.185, 0.006)
+  helm.scale.set(1.07, 0.98, 1.12)
+  add(headG, TorusG(0.149, 0.016, 8, 20, Math.PI), helmetMat, 0, 0.195, 0.006, Math.PI / 2)
+  add(headG, RB(0.026, 0.034, 0.12, 0.01), dark, -0.158, 0.22, 0)
+  add(headG, RB(0.026, 0.034, 0.12, 0.01), dark, 0.158, 0.22, 0)
+  add(headG, RB(0.07, 0.055, 0.028, 0.01), gear, 0, 0.245, -0.15)
+  add(headG, RB(0.085, 0.055, 0.03, 0.01), gear, 0, 0.215, 0.15)
+  for (const sgn of [-1, 1]) add(headG, CylG(0.04, 0.046, 0.04, 12), dark, sgn * 0.13, 0.12, 0.012, 0, 0, Math.PI / 2)
+  add(headG, CylG(0.007, 0.007, 0.1, 6), dark, 0.085, 0.075, -0.09, 0.9, -0.35, 0)
 
-  // —— 卡宾枪 ——
-  const gun = new THREE.Group(); gun.position.set(0.15, 1.24, -0.16); rig.add(gun)
-  gun.userData.baseZ = -0.16
-  add(gun, B(0.055, 0.09, 0.4), gunMetal, 0, 0, -0.6)
-  add(gun, B(0.048, 0.06, 0.28), vestMat, 0, 0.012, -0.9)
-  for (let i = 0; i < 5; i++) add(gun, B(0.03, 0.012, 0.02), gunMetal, 0, 0.06, -0.8 - i * 0.05)
-  add(gun, Cy(0.014, 0.014, 0.26, 8), gunMetal, 0, 0.015, -1.15, Math.PI / 2)
-  add(gun, Cy(0.024, 0.022, 0.08, 10), gunMetal, 0, 0.015, -1.32, Math.PI / 2)
-  add(gun, B(0.05, 0.095, 0.2), dark, 0, -0.02, -0.3)
-  add(gun, B(0.042, 0.14, 0.075), dark, 0, -0.11, -0.68, 0.15)
-  add(gun, B(0.045, 0.115, 0.06), dark, 0, -0.095, -0.46, 0.32)
-  add(gun, B(0.035, 0.05, 0.07), gunMetal, 0, 0.08, -0.76)        // 红点瞄具
-  add(gun, B(0.02, 0.06, 0.02), gunMetal, 0, 0.055, -1.2)         // 前准星
-  const scope = add(gun, B(0.06, 0.065, 0.26), dark, 0, 0.095, -0.9)
+  // ===== 手臂（上臂放样 + 前臂胶囊 + 手套）=====
+  const armR = new THREE.Group(); armR.position.set(0.33, 0.48, 0); torso.add(armR)
+  add(armR, RB(0.12, 0.08, 0.14, 0.025), accent, 0, -0.05, 0)
+  add(armR, SphG(0.07, 12, 9), camo, 0, 0, 0)
+  add(armR, loftGeo([
+    { y: 0.02, rx: 0.062, rz: 0.066 },
+    { y: -0.08, rx: 0.07, rz: 0.074 },
+    { y: -0.24, rx: 0.056, rz: 0.06 },
+    { y: -0.36, rx: 0.05, rz: 0.052 },
+  ], 12), camo, 0, 0, 0)
+  add(armR, SphG(0.055, 10, 8), camoDark, 0, -0.36, 0)
+  add(armR, CapG(0.05, 0.17), camo, 0.02, -0.32, -0.17, -1.05)
+  add(armR, RB(0.095, 0.09, 0.11, 0.03), dark, 0.03, -0.39, -0.34)
+  add(armR, RB(0.075, 0.06, 0.075, 0.02), gear, 0.02, -0.3, -0.24, 0.55)
+
+  const armL = new THREE.Group(); armL.position.set(-0.33, 0.48, 0); torso.add(armL)
+  add(armL, RB(0.12, 0.08, 0.14, 0.025), accent, 0, -0.05, 0)
+  add(armL, SphG(0.07, 12, 9), camo, 0, 0, 0)
+  add(armL, loftGeo([
+    { y: 0.02, rx: 0.062, rz: 0.066 },
+    { y: -0.08, rx: 0.07, rz: 0.074 },
+    { y: -0.24, rx: 0.056, rz: 0.06 },
+    { y: -0.36, rx: 0.05, rz: 0.052 },
+  ], 12), camo, 0, 0, 0)
+  add(armL, SphG(0.055, 10, 8), camoDark, 0.02, -0.34, -0.02)
+  add(armL, CapG(0.05, 0.17), camo, 0.1, -0.32, -0.22, -1.15, 0, 0.55)
+  add(armL, RB(0.095, 0.09, 0.11, 0.03), dark, 0.2, -0.38, -0.44)
+
+  // ===== 卡宾枪 =====
+  const gun = new THREE.Group(); gun.position.set(0.14, 0.24, -0.08); torso.add(gun)
+  gun.userData.baseZ = -0.08
+  add(gun, RB(0.055, 0.085, 0.36, 0.02), gunMetal, 0, 0, -0.42)
+  add(gun, RB(0.05, 0.06, 0.28, 0.02), tanPoly, 0, 0.012, -0.72)
+  for (let i = 0; i < 5; i++) add(gun, RB(0.03, 0.012, 0.022, 0.004), gunMetal, 0, 0.058, -0.62 - i * 0.05)
+  add(gun, CylG(0.013, 0.013, 0.26, 10), gunMetal, 0, 0.015, -0.97, Math.PI / 2)
+  add(gun, CylG(0.023, 0.021, 0.08, 12), gunMetal, 0, 0.015, -1.14, Math.PI / 2)
+  add(gun, RB(0.047, 0.095, 0.19, 0.025), dark, 0, -0.02, -0.12)
+  add(gun, RB(0.04, 0.14, 0.07, 0.02), dark, 0, -0.11, -0.48, 0.15)
+  add(gun, RB(0.042, 0.11, 0.055, 0.02), dark, 0, -0.09, -0.28, 0.32)
+  add(gun, RB(0.03, 0.05, 0.07, 0.012), gunMetal, 0, 0.075, -0.55)
+  add(gun, RB(0.018, 0.06, 0.018, 0.006), gunMetal, 0, 0.05, -1.0)
+  const scope = add(gun, RB(0.058, 0.062, 0.25, 0.025), dark, 0, 0.09, -0.7)
   scope.visible = false
-  const muzzle = new THREE.Mesh(new THREE.PlaneGeometry(0.28, 0.28),
+  const muzzle = new THREE.Mesh(PlaneG(0.28, 0.28),
     new THREE.MeshBasicMaterial({ color: 0xffc56a, transparent: true, opacity: 0, depthWrite: false, depthTest: false }))
-  muzzle.position.set(0, 0.015, -1.4)
+  muzzle.position.set(0, 0.015, -1.22)
   muzzle.renderOrder = 997
   gun.add(muzzle)
 
-  // —— 双腿 ——
-  const legs = []
-  for (const sgn of [-1, 1]) {
-    const leg = new THREE.Group()
-    leg.position.set(sgn * 0.145, 0.92, 0)
-    rig.add(leg)
-    add(leg, Cap(0.078, 0.26, 4, 8), camo, 0, -0.2, 0)
-    add(leg, Cap(0.064, 0.24, 4, 8), camoDark, 0, -0.6, 0.01)
-    add(leg, B(0.145, 0.11, 0.07), dark, 0, -0.45, -0.115)       // 护膝
-    add(leg, B(0.17, 0.12, 0.27), dark, 0, -0.84, -0.045)        // 靴
-    add(leg, B(0.18, 0.035, 0.29), gear, 0, -0.905, -0.045)      // 鞋底
-    legs.push(leg)
+  // ===== 双腿（放样大腿/小腿 + 髋膝两级关节 + 靴子）=====
+  const legPairs = []
+  for (const sx of [-1, 1]) {
+    const thigh = new THREE.Group()
+    thigh.position.set(sx * 0.11, 0.94, 0)
+    rig.add(thigh)
+    add(thigh, loftGeo([
+      { y: 0.03, rx: 0.092, rz: 0.1 },
+      { y: -0.06, rx: 0.098, rz: 0.106 },
+      { y: -0.2, rx: 0.08, rz: 0.087 },
+      { y: -0.36, rx: 0.066, rz: 0.072 },
+      { y: -0.46, rx: 0.06, rz: 0.064 },
+    ], 14), camo, 0, 0, 0)
+    add(thigh, SphG(0.066, 12, 9), camoDark, 0, -0.45, 0)
+    add(thigh, RB(0.135, 0.105, 0.06, 0.025), dark, 0, -0.45, -0.082)
+    const shin = new THREE.Group()
+    shin.position.set(0, -0.45, 0)
+    thigh.add(shin)
+    add(shin, loftGeo([
+      { y: 0.035, rx: 0.066, rz: 0.07 },
+      { y: -0.05, rx: 0.076, rz: 0.083 },
+      { y: -0.2, rx: 0.058, rz: 0.064 },
+      { y: -0.38, rx: 0.045, rz: 0.05 },
+    ], 14), camoDark, 0, 0, 0)
+    add(shin, RB(0.15, 0.12, 0.27, 0.05), dark, 0, -0.42, -0.04)
+    add(shin, RB(0.16, 0.035, 0.29, 0.015), gear, 0, -0.48, -0.04)
+    if (sx === 1) {
+      add(thigh, RB(0.09, 0.15, 0.05, 0.02), dark, 0.09, -0.23, -0.02)
+      add(thigh, RB(0.105, 0.028, 0.18, 0.012), gear, 0.02, -0.14, 0)
+    }
+    legPairs.push({ thigh, shin })
   }
-  // 右腿大腿枪套
-  add(legs[1], B(0.11, 0.17, 0.06), dark, 0.1, -0.25, -0.02, 0, 0, 0.08)
-  add(legs[1], B(0.12, 0.035, 0.21), gear, 0.04, -0.16, 0)
 
   g.userData.rig = rig
-  g.userData.legL = legs[0]
-  g.userData.legR = legs[1]
+  g.userData.torso = torso
+  g.userData.head = headG
+  g.userData.thighL = legPairs[0].thigh
+  g.userData.shinL = legPairs[0].shin
+  g.userData.thighR = legPairs[1].thigh
+  g.userData.shinR = legPairs[1].shin
+  g.userData.legL = legPairs[0].thigh
+  g.userData.legR = legPairs[1].thigh
   g.userData.armL = armL
   g.userData.armR = armR
   g.userData.gun = gun
   g.userData.scope = scope
   g.userData.muzzle = muzzle
-  g.userData.muzzleBase = 0.015
   g.traverse(o => { if (o.isMesh) o.castShadow = true })
+  blob.castShadow = false
   return g
 }
 
@@ -2592,7 +2728,7 @@ function addRemote(peerId, userId) {
   scene.add(mesh)
   // 缓存所有可命中的子网格（新模型有嵌套 group，不能再只看 mesh.children）
   const hitMeshes = []
-  mesh.traverse(o => { if (o.isMesh) hitMeshes.push(o) })
+  mesh.traverse(o => { if (o.isMesh && !o.userData.noHit) hitMeshes.push(o) })
   players.set(peerId, {
     mesh, hitMeshes,
     pos: [mesh.position.x, mesh.position.z],
@@ -2601,7 +2737,7 @@ function addRemote(peerId, userId) {
     targetYaw: 0, hp: HP_MAX, alive: true, kills: 0, deaths: 0, lastT: now(), rtt: null,
     userId,
     walkPhase: 0, walkAmt: 0, animX: mesh.position.x, animZ: mesh.position.z,
-    targetY: 0, shotKick: 0, hitT: 0, weapon: 'AR',
+    targetY: 0, shotKick: 0, hitT: 0, weapon: 'AR', landT: 0, wasAir: false,
   })
   updateWaitHint()
 }
@@ -2610,7 +2746,12 @@ function removeRemote(peerId) {
   const p = players.get(peerId)
   if (!p) return
   scene.remove(p.mesh)
-  p.mesh.traverse(o => { o.geometry?.dispose(); o.material?.dispose?.() })
+  // 几何体走 avGeoCache 共享，不能销毁；只释放该玩家独有的材质
+  p.mesh.traverse(o => {
+    if (!o.material) return
+    const ms = Array.isArray(o.material) ? o.material : [o.material]
+    for (const m of ms) m.dispose?.()
+  })
   players.delete(peerId)
   updateWaitHint()
 }
@@ -2897,7 +3038,7 @@ function loop() {
   }
   updateCompass()
 
-  // 远端插值 + 人物动画（摆腿、跳跃收腿、枪口后坐、中弹抽动、待机呼吸、死亡倒下）
+  // 远端插值 + 人物动画（髋膝摆动、躯干前倾/扭转、跳跃收腿、落地缓冲、开火后坐、中弹抽动、待机呼吸、死亡倒下）
   const tNow = performance.now() * 0.001
   for (const p of players.values()) {
     const a = clamp(dt * 1000 / INTERP_MS, 0.15, 1)
@@ -2916,47 +3057,73 @@ function loop() {
     const spd = Math.hypot(mvx, mvz) / Math.max(dt, 0.001)
     const walkTarget = p.alive ? clamp(spd / 6, 0, 1.3) : 0
     p.walkAmt = (p.walkAmt || 0) + (walkTarget - (p.walkAmt || 0)) * Math.min(1, dt * 8)
-    if (p.alive) p.walkPhase = (p.walkPhase || 0) + dt * (3.5 + spd * 1.5)
+    if (p.alive) p.walkPhase = (p.walkPhase || 0) + dt * (3.6 + spd * 1.6)
 
     const ud = p.mesh.userData
-    const airborne = p.alive && p.mesh.position.y > 0.15 && !p.airLerp
-    if (ud.legL && ud.legR) {
+    const amt = p.walkAmt || 0
+    const ph = p.walkPhase || 0
+    const sw = Math.sin(ph), cw = Math.cos(ph)
+    const airborne = p.alive && p.mesh.position.y > 0.15
+    if (p.alive && p.wasAir && !airborne) p.landT = 1
+    p.wasAir = airborne
+    const landT = p.landT || 0
+    if (landT > 0) p.landT = Math.max(0, landT - dt * 5)
+
+    // 双腿：髋摆动 + 膝弯曲（摆腿回收时屈膝），跳跃收腿，落地屈膝
+    if (ud.thighL && ud.shinL) {
       if (airborne) {
-        // 跳跃：收腿
-        ud.legL.rotation.x += (-0.62 - ud.legL.rotation.x) * Math.min(1, dt * 10)
-        ud.legR.rotation.x += (0.42 - ud.legR.rotation.x) * Math.min(1, dt * 10)
+        const k = Math.min(1, dt * 10)
+        ud.thighL.rotation.x += (0.72 - ud.thighL.rotation.x) * k
+        ud.shinL.rotation.x += (-1.15 - ud.shinL.rotation.x) * k
+        ud.thighR.rotation.x += (0.22 - ud.thighR.rotation.x) * k
+        ud.shinR.rotation.x += (-0.72 - ud.shinR.rotation.x) * k
       } else {
-        const sw = Math.sin(p.walkPhase || 0) * 0.62 * (p.walkAmt || 0)
-        ud.legL.rotation.x = sw
-        ud.legR.rotation.x = -sw
+        const A = 0.52 * amt, K = 0.95 * amt
+        ud.thighL.rotation.x = sw * A + 0.02 + 0.32 * landT
+        ud.thighR.rotation.x = -sw * A + 0.02 + 0.32 * landT
+        ud.shinL.rotation.x = -(Math.max(0, cw) * K + 0.05 * amt + 0.5 * landT)
+        ud.shinR.rotation.x = -(Math.max(0, -cw) * K + 0.05 * amt + 0.5 * landT)
       }
     }
+    // 躯干前倾 / 扭转 / 侧倾
+    if (ud.torso) {
+      const lean = -0.09 * amt - 0.1 * landT
+      ud.torso.rotation.x += (lean - ud.torso.rotation.x) * Math.min(1, dt * 10)
+      ud.torso.rotation.y = sw * 0.07 * amt
+      ud.torso.rotation.z = -sw * 0.025 * amt
+    }
+    if (ud.head) {
+      ud.head.rotation.x = 0.05 * amt + 0.07 * landT
+      ud.head.rotation.y = -sw * 0.04 * amt
+    }
     if (ud.rig) {
-      // 死亡：向后倒下（正面朝 -Z，rig 绕 X 正转 = 向后仰倒）
+      // 死亡：向后仰倒
       const targetRot = p.alive ? 0 : 1.45
       ud.rig.rotation.x += (targetRot - ud.rig.rotation.x) * Math.min(1, dt * 9)
-      // 待机呼吸 / 走动上下起伏 / 横向摆动
-      const bob = Math.abs(Math.sin(p.walkPhase || 0)) * 0.035 * (p.walkAmt || 0)
-      const breathe = Math.sin(tNow * 1.7 + (p.mesh.position.x || 0)) * 0.006
-      ud.rig.position.y = p.alive ? bob + breathe : 0
-      ud.rig.rotation.z = p.alive ? Math.sin(p.walkPhase || 0) * 0.03 * (p.walkAmt || 0) : 0
+      const bob = Math.abs(Math.sin(ph)) * 0.032 * amt
+      const breathe = Math.sin(tNow * 1.6 + (p.mesh.position.x || 0)) * 0.005
+      ud.rig.position.y = p.alive ? bob + breathe - landT * 0.07 : 0
+      ud.rig.rotation.z = p.alive ? Math.sin(ph) * 0.025 * amt : 0
+      // 待机时轻微左右重心摆动
+      if (p.alive) ud.rig.rotation.y = Math.sin(tNow * 0.9 + (p.mesh.position.z || 0)) * 0.008 * (1 - Math.min(1, amt))
       // 中弹抽动
       if (p.hitT > 0) {
         p.hitT = Math.max(0, p.hitT - dt * 6)
         ud.rig.rotation.z += Math.sin(p.hitT * 46) * 0.06 * p.hitT
       }
     }
-    // 远端开火：枪身后坐 + 枪口火光淡出
-    if (p.shotKick > 0) {
-      p.shotKick = Math.max(0, p.shotKick - dt * 12)
-      const k = Math.sin(p.shotKick * Math.PI) * 0.06
-      if (ud.gun) {
-        ud.gun.position.z = (ud.gun.userData.baseZ || -0.16) + k
+    // 远端开火：枪身后坐 / 枪口火光淡出 / 走动枪身摆动
+    if (ud.gun) {
+      if (p.shotKick > 0) {
+        p.shotKick = Math.max(0, p.shotKick - dt * 12)
+        const k = Math.sin(p.shotKick * Math.PI) * 0.055
+        ud.gun.position.z = (ud.gun.userData.baseZ || -0.08) + k
         ud.gun.rotation.x = k * 1.6
+      } else {
+        ud.gun.position.z += ((ud.gun.userData.baseZ || -0.08) - ud.gun.position.z) * Math.min(1, dt * 12)
+        ud.gun.rotation.x *= Math.max(0, 1 - dt * 12)
       }
-    } else if (ud.gun) {
-      ud.gun.position.z += ((ud.gun.userData.baseZ || -0.16) - ud.gun.position.z) * Math.min(1, dt * 12)
-      ud.gun.rotation.x *= Math.max(0, 1 - dt * 12)
+      ud.gun.rotation.z = sw * 0.03 * amt
     }
     if (ud.muzzle && ud.muzzle.material.opacity > 0) {
       ud.muzzle.material.opacity = Math.max(0, ud.muzzle.material.opacity - dt * 14)
