@@ -77,6 +77,10 @@
   button:hover{filter:brightness(1.08)}
   button:disabled{opacity:.5;cursor:not-allowed}
   button.ghost{background:transparent;color:#e6edf3;border:1px solid #30363d;font-weight:400}
+  .mapbtn{display:flex;flex-direction:column;align-items:flex-start;gap:3px;padding:8px 10px;border:1px solid #30363d;background:#0d1117;color:#e6edf3;border-radius:8px;cursor:pointer;font-size:11px;min-width:104px;font-weight:400}
+  .mapbtn b{font-size:14px;font-weight:700}
+  .mapbtn .swatch{display:block;width:100%;height:5px;border-radius:3px;margin-top:2px}
+  .mapbtn.active{border-color:#58a6ff;background:#12233a;box-shadow:0 0 0 1px #58a6ff inset}
   input{background:#0d1117;border:1px solid #30363d;color:#e6edf3;border-radius:7px;
     padding:11px 14px;font-size:16px;letter-spacing:3px;text-align:center;text-transform:uppercase;font-family:inherit}
   .roomcode{font:700 34px/1 ui-monospace,Consolas,monospace;letter-spacing:8px;color:#58a6ff;text-align:center}
@@ -138,6 +142,11 @@
 <div id="menu">
   <h1>对枪 · 90 秒</h1>
   <div class="sub">90 秒一局，结束时击杀数最高者胜。没有房主，所有人平等直连；谁退出都不会让房间散掉。</div>
+  <div class="card" id="mapPick">
+    <div style="font-size:13px;color:#8b949e;text-align:center">选择地图（房主选好后，加入的人自动同步）</div>
+    <div id="mapBtns" style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center"></div>
+    <div class="hint" id="mapDesc"></div>
+  </div>
   <div class="card" id="panelStart">
     <button id="btnCreate" disabled>载入中…</button>
     <div class="hint" id="bootHint" style="color:#d29922">正在加载引擎（首次约需 2-5 秒，之后有缓存）</div>
@@ -147,6 +156,7 @@
   <div class="card" id="panelRoom" style="display:none">
     <div style="font-size:13px;color:#8b949e;text-align:center">把这个码发给朋友，他们输进去就能玩</div>
     <div class="roomcode" id="roomCode">----</div>
+    <div class="hint" id="roomMap" style="color:#58a6ff;font-size:13px"></div>
     <button id="btnStart">开始对枪</button>
     <div class="hint" id="waitHint">等待其他人加入…</div>
   </div>
@@ -231,6 +241,10 @@ const SPAWN_INVULN_MS = 1500    // 出生保护时长
 
 /* ============ 状态 ============ */
 let renderer, scene, camera, clock
+let MAP_ROOT = null, skyMesh = null, sunSprite = null, hemiLight = null, sunLight = null, envRT = null
+let currentMapId = 'depot'
+let mapSynced = false          // 只有知道正确地图的一方（房主或已同步者）才向新加入者宣告地图
+let snowPoints = null
 let room = null, selfInfo = null
 const players = new Map()    // peerId -> {mesh, pos, yaw, hp, alive, kills, deaths, lastT, targetPos, rtt}
 let me = null                // 自己
@@ -356,41 +370,108 @@ function initScene() {
   camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, 0.03, 500)
   camera.rotation.order = 'YXZ'
 
-  // 天光 + 低角度暖阳（长影子、明暗对比）
-  scene.add(new THREE.HemisphereLight(0x9fb8d4, 0x4a4034, 0.95))
-  const dir = new THREE.DirectionalLight(0xffd6a8, 3.0)
-  dir.position.set(34, 24, 14)
-  dir.castShadow = true
-  dir.shadow.mapSize.set(2048, 2048)
-  dir.shadow.camera.left = -40
-  dir.shadow.camera.right = 40
-  dir.shadow.camera.top = 32
-  dir.shadow.camera.bottom = -32
-  dir.shadow.camera.near = 1
-  dir.shadow.camera.far = 130
-  dir.shadow.bias = -0.0005
-  dir.shadow.normalBias = 0.02
-  scene.add(dir)
-  scene.add(dir.target)
+  // 天光 + 太阳（带阴影）
+  hemiLight = new THREE.HemisphereLight(0x9fb8d4, 0x4a4034, 0.95)
+  scene.add(hemiLight)
+  sunLight = new THREE.DirectionalLight(0xffd6a8, 3.0)
+  sunLight.position.set(34, 24, 14)
+  sunLight.castShadow = true
+  sunLight.shadow.mapSize.set(2048, 2048)
+  sunLight.shadow.camera.left = -40
+  sunLight.shadow.camera.right = 40
+  sunLight.shadow.camera.top = 32
+  sunLight.shadow.camera.bottom = -32
+  sunLight.shadow.camera.near = 1
+  sunLight.shadow.camera.far = 130
+  sunLight.shadow.bias = -0.0005
+  sunLight.shadow.normalBias = 0.02
+  scene.add(sunLight)
+  scene.add(sunLight.target)
 
-  buildArena()
-  buildEnvironment()
+  buildTextures()
+
+  // 天空球 & 太阳光晕（贴图由 applyTheme 按地图替换）
+  skyMesh = new THREE.Mesh(
+    new THREE.SphereGeometry(300, 24, 16),
+    new THREE.MeshBasicMaterial({ side: THREE.BackSide, fog: false, depthWrite: false })
+  )
+  skyMesh.renderOrder = -1
+  scene.add(skyMesh)
+  sunSprite = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: TEX.sun, transparent: true, opacity: 0.95, fog: false, depthWrite: false,
+  }))
+  scene.add(sunSprite)
+
+  switchMap('depot')
   clock = new THREE.Clock()
   addEventListener('resize', onResize)
 }
 
-function buildEnvironment() {
-  // 用天空+地面生成 PBR 环境反射（金属/混凝土高光靠它）
+/* ============ 地图主题（天空/雾/光照/曝光，每张图一套）============ */
+const THEMES = {
+  depot: {
+    skyStops: [[0, '#1f3550'], [0.22, '#3d5c78'], [0.42, '#7d94a6'], [0.52, '#c8b594'], [0.58, '#e8c795'], [0.66, '#bca27d'], [1, '#7d6c56']],
+    cloud: '255,224,190', fog: 0xc2b299, fogNear: 36, fogFar: 160, bg: 0x8f9aa3,
+    hemiSky: 0x9fb8d4, hemiGround: 0x4a4034, hemiInt: 0.95,
+    sunColor: 0xffd6a8, sunInt: 3.0, sunPos: [34, 24, 14],
+    sunSpritePos: [170, 120, 70], sunSpriteScale: 80,
+    exposure: 1.32, envGround: 0x5a4e3d,
+  },
+  town: {
+    skyStops: [[0, '#2a3f5c'], [0.25, '#6a6f86'], [0.45, '#c48a6a'], [0.55, '#e8b078'], [0.62, '#f0c090'], [0.72, '#b98a62'], [1, '#7a5c40']],
+    cloud: '255,200,160', fog: 0xd9b78c, fogNear: 28, fogFar: 140, bg: 0xb8a68e,
+    hemiSky: 0xf0c9a0, hemiGround: 0x6a5438, hemiInt: 0.85,
+    sunColor: 0xffb26b, sunInt: 3.2, sunPos: [42, 18, 16],
+    sunSpritePos: [190, 82, 72], sunSpriteScale: 95,
+    exposure: 1.25, envGround: 0x8a6f4c,
+  },
+  snow: {
+    skyStops: [[0, '#5d6f85'], [0.28, '#8fa0b2'], [0.46, '#bfc9d3'], [0.55, '#e4e9ee'], [0.62, '#eef2f5'], [0.75, '#c0c9d1'], [1, '#9aa5ae']],
+    cloud: '255,255,255', fog: 0xcfd9e2, fogNear: 22, fogFar: 125, bg: 0xb7c2cc,
+    hemiSky: 0xcfe0f2, hemiGround: 0x8a98a8, hemiInt: 1.15,
+    sunColor: 0xeef4ff, sunInt: 2.1, sunPos: [22, 26, 26],
+    sunSpritePos: [90, 110, 105], sunSpriteScale: 50,
+    exposure: 1.18, envGround: 0x9aa7b5,
+  },
+}
+
+function applyTheme(key) {
+  const t = THEMES[key] || THEMES.depot
+  // 天空贴图按主题重画
+  if (TEX.sky) TEX.sky.dispose()
+  TEX.sky = canvasTex(skyCanvas(t))
+  if (skyMesh) { skyMesh.material.map = TEX.sky; skyMesh.material.needsUpdate = true }
+  if (sunSprite) {
+    sunSprite.position.set(t.sunSpritePos[0], t.sunSpritePos[1], t.sunSpritePos[2])
+    sunSprite.scale.set(t.sunSpriteScale, t.sunSpriteScale, 1)
+  }
+  if (hemiLight) { hemiLight.color.set(t.hemiSky); hemiLight.groundColor.set(t.hemiGround); hemiLight.intensity = t.hemiInt }
+  if (sunLight) {
+    sunLight.color.set(t.sunColor); sunLight.intensity = t.sunInt
+    sunLight.position.set(t.sunPos[0], t.sunPos[1], t.sunPos[2])
+  }
+  scene.fog.color.set(t.fog); scene.fog.near = t.fogNear; scene.fog.far = t.fogFar
+  scene.background.set(t.bg)
+  renderer.toneMappingExposure = t.exposure
+  buildEnvironment(t)
+}
+
+function buildEnvironment(theme) {
+  // 用天空+地面+太阳生成 PBR 环境反射（金属/混凝土高光靠它）
+  const t = theme || THEMES.depot
   try {
+    if (envRT) { envRT.dispose(); envRT = null }
     const pmrem = new THREE.PMREMGenerator(renderer)
     const es = new THREE.Scene()
     const skyM = new THREE.Mesh(new THREE.SphereGeometry(20, 24, 16), new THREE.MeshBasicMaterial({ map: TEX.sky, side: THREE.BackSide }))
     es.add(skyM)
-    const groundM = new THREE.Mesh(new THREE.CircleGeometry(18, 24), new THREE.MeshBasicMaterial({ color: 0x5a4e3d }))
+    const groundM = new THREE.Mesh(new THREE.CircleGeometry(18, 24), new THREE.MeshBasicMaterial({ color: t.envGround }))
     groundM.rotation.x = -Math.PI / 2; groundM.position.y = -1.2; es.add(groundM)
-    const sunM = new THREE.Mesh(new THREE.SphereGeometry(1.1, 12, 8), new THREE.MeshBasicMaterial({ color: new THREE.Color(0xfff2d8).multiplyScalar(6) }))
-    sunM.position.set(10, 9, 4.5); es.add(sunM)
-    const envRT = pmrem.fromScene(es, 0.02, 0.1, 100)
+    const sp = t.sunPos
+    const sl = Math.hypot(sp[0], sp[1], sp[2]) || 1
+    const sunM = new THREE.Mesh(new THREE.SphereGeometry(1.1, 12, 8), new THREE.MeshBasicMaterial({ color: new THREE.Color(t.sunColor).multiplyScalar(6) }))
+    sunM.position.set(sp[0] / sl * 12, sp[1] / sl * 12, sp[2] / sl * 12); es.add(sunM)
+    envRT = pmrem.fromScene(es, 0.02, 0.1, 100)
     scene.environment = envRT.texture
     pmrem.dispose()
   } catch (e) { console.warn('环境反射生成失败', e) }
@@ -616,26 +697,24 @@ function hazardCanvas() {
   return c
 }
 
-function skyCanvas() {
+function skyCanvas(theme) {
+  const t = theme || {}
+  const stops = t.skyStops || [[0, '#1f3550'], [0.22, '#3d5c78'], [0.42, '#7d94a6'], [0.52, '#c8b594'], [0.58, '#e8c795'], [0.66, '#bca27d'], [1, '#7d6c56']]
+  const cl = t.cloud || '255,224,190'
   const w = 512, h = 512, c = mkCanvas(w, h), x = c.getContext('2d')
   const g = x.createLinearGradient(0, 0, 0, h)
-  g.addColorStop(0.0, '#1f3550')
-  g.addColorStop(0.22, '#3d5c78')
-  g.addColorStop(0.42, '#7d94a6')
-  g.addColorStop(0.52, '#c8b594')
-  g.addColorStop(0.58, '#e8c795')
-  g.addColorStop(0.66, '#bca27d')
-  g.addColorStop(1.0, '#7d6c56')
+  for (const [pos, col] of stops) g.addColorStop(pos, col)
   x.fillStyle = g; x.fillRect(0, 0, w, h)
   // 云：软边椭圆，横向循环绘制避免接缝
-  for (let i = 0; i < 18; i++) {
+  const cloudN = t.clouds === 0 ? 0 : 18
+  for (let i = 0; i < cloudN; i++) {
     const cx = Math.random() * w, cy = 70 + Math.random() * 190
     const rw = 40 + Math.random() * 90, rh = 10 + Math.random() * 20
     for (const ox of [-w, 0, w]) {
       const cg = x.createRadialGradient(0, 0, 0, 0, 0, 1)
-      cg.addColorStop(0, 'rgba(255,224,190,0.5)')
-      cg.addColorStop(0.6, 'rgba(255,225,195,0.24)')
-      cg.addColorStop(1, 'rgba(255,250,240,0)')
+      cg.addColorStop(0, 'rgba(' + cl + ',0.5)')
+      cg.addColorStop(0.6, 'rgba(' + cl + ',0.24)')
+      cg.addColorStop(1, 'rgba(' + cl + ',0)')
       x.save()
       x.translate(cx + ox, cy)
       x.scale(rw, rh)
@@ -678,7 +757,34 @@ function signCanvas(lines) {
   return c
 }
 
+function snowCanvas() {
+  const S = 512, c = mkCanvas(S, S), x = c.getContext('2d')
+  x.fillStyle = '#d9e2ec'; x.fillRect(0, 0, S, S)
+  for (let i = 0; i < 70; i++) {
+    const gx = Math.random() * S, gy = Math.random() * S, r = 25 + Math.random() * 80
+    const g = x.createRadialGradient(gx, gy, 0, gx, gy, r)
+    g.addColorStop(0, Math.random() < 0.5 ? 'rgba(255,255,255,0.32)' : 'rgba(160,180,205,0.22)')
+    g.addColorStop(1, 'rgba(200,215,235,0)')
+    x.fillStyle = g; x.fillRect(gx - r, gy - r, r * 2, r * 2)
+  }
+  // 风吹雪纹
+  for (let i = 0; i < 90; i++) {
+    x.strokeStyle = 'rgba(255,255,255,' + (0.08 + Math.random() * 0.18).toFixed(2) + ')'
+    x.lineWidth = 1 + Math.random() * 2
+    const y = Math.random() * S, len = 40 + Math.random() * 120
+    x.beginPath(); x.moveTo(Math.random() * S, y); x.bezierCurveTo(200, y + 8, 300, y - 8, S + 60, y + 4); x.stroke()
+  }
+  // 冰晶闪点
+  for (let i = 0; i < 700; i++) {
+    x.fillStyle = 'rgba(255,255,255,' + (0.25 + Math.random() * 0.5).toFixed(2) + ')'
+    x.fillRect(Math.random() * S, Math.random() * S, 1.5, 1.5)
+  }
+  speckle(x, S, S, 260, 0.08)
+  return c
+}
+
 function buildTextures() {
+  TEX.snow = canvasTex(snowCanvas())
   TEX.concrete = canvasTex(concreteCanvas())
   TEX.ground = canvasTex(groundCanvas())
   TEX.brick = canvasTex(brickCanvas())
@@ -686,7 +792,6 @@ function buildTextures() {
   TEX.sandbag = canvasTex(sandbagCanvas())
   TEX.target = canvasTex(targetCanvas())
   TEX.hazard = canvasTex(hazardCanvas())
-  TEX.sky = canvasTex(skyCanvas())
   TEX.sun = canvasTex(sunCanvas())
   TEX.metal_blue = canvasTex(metalCanvas('#3a6485'))
   TEX.metal_red = canvasTex(metalCanvas('#8f3f33'))
@@ -715,7 +820,7 @@ function tex(name, rx, ry) {
 const PBR = {}
 const PBR_ALIAS = {
   concrete: 'concrete', ground: 'ground', brick: 'brick', wood: 'wood',
-  sandbag: 'fabric',
+  sandbag: 'fabric', fabric: 'fabric',
   metal_red: 'corrRed', metal_blue: 'corrBlue', metal_orange: 'corrGray',
   metal_green: 'corrGray', metal_gray: 'corrGray',
 }
@@ -727,6 +832,7 @@ const MAT_LOOK = {
   brick: { roughness: 0.94, metalness: 0.0 },
   wood: { roughness: 0.85, metalness: 0.0 },
   sandbag: { roughness: 0.96, metalness: 0.0, color: 0xc7b28c },
+  fabric: { roughness: 0.95, metalness: 0.0 },
   metal_red: { roughness: 0.62, metalness: 0.45, color: 0xbf8a84 },
   metal_blue: { roughness: 0.62, metalness: 0.45, color: 0x8fb0c8 },
   metal_orange: { roughness: 0.62, metalness: 0.35, color: 0xc07a2c },
@@ -798,6 +904,8 @@ function L(name, rx, ry, opts) {
 
 /* ============ 场景构建 ============ */
 const colliders = []
+let MAP_ROOT_INIT = null
+function worldAdd(obj) { (MAP_ROOT || scene).add(obj); return obj }
 
 function addBox(o) {
   const m = new THREE.Mesh(new THREE.BoxGeometry(o.w, o.h, o.d), o.mat)
@@ -806,7 +914,7 @@ function addBox(o) {
   m.castShadow = o.cast !== false
   m.receiveShadow = o.receive !== false
   if (o.solid !== false) m.userData.solid = true
-  scene.add(m)
+  worldAdd(m)
   if (o.collide) colliders.push({ x: o.x, y: o.y, z: o.z, w: o.w, h: o.h, d: o.d })
   return m
 }
@@ -822,7 +930,7 @@ function addGroundDecal(canvas, w, d, x, z, rot) {
   if (rot) m.rotation.z = rot
   m.position.set(x, 0.016, z)
   m.renderOrder = 1
-  scene.add(m)
+  worldAdd(m)
   return m
 }
 
@@ -834,29 +942,11 @@ function addWallSign(canvas, w, h, x, y, z, rotY) {
   }))
   m.position.set(x, y, z)
   if (rotY) m.rotation.y = rotY
-  scene.add(m)
+  worldAdd(m)
   return m
 }
 
-function buildArena() {
-  buildTextures()
-
-  // ---- 天空球 ----
-  const sky = new THREE.Mesh(
-    new THREE.SphereGeometry(300, 24, 16),
-    new THREE.MeshBasicMaterial({ map: TEX.sky, side: THREE.BackSide, fog: false, depthWrite: false })
-  )
-  sky.renderOrder = -1
-  scene.add(sky)
-
-  // ---- 太阳光晕 ----
-  const sunSprite = new THREE.Sprite(new THREE.SpriteMaterial({
-    map: TEX.sun, transparent: true, opacity: 0.95, fog: false, depthWrite: false,
-  }))
-  sunSprite.position.set(170, 120, 70)
-  sunSprite.scale.set(80, 80, 1)
-  scene.add(sunSprite)
-
+function buildDepot() {
   // ---- 地面 ----
   const ground = new THREE.Mesh(
     new THREE.PlaneGeometry(ARENA.w + 70, ARENA.d + 70),
@@ -865,7 +955,7 @@ function buildArena() {
   ground.rotation.x = -Math.PI / 2
   ground.receiveShadow = true
   ground.userData.solid = true
-  scene.add(ground)
+  worldAdd(ground)
 
   // ---- 外墙 ----
   const halfW = ARENA.w / 2, halfD = ARENA.d / 2
@@ -906,7 +996,7 @@ function buildArena() {
     const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat)
     m.position.set(x, h / 2, z)
     m.castShadow = false; m.receiveShadow = false
-    scene.add(m)
+    worldAdd(m)
   }
   // 水塔
   const wt = new THREE.Group()
@@ -921,7 +1011,7 @@ function buildArena() {
   roof.position.y = 17.2; wt.add(roof)
   wt.position.set(-46, 0, -32)
   wt.traverse(o => { if (o.isMesh) { o.castShadow = false; o.receiveShadow = false } })
-  scene.add(wt)
+  worldAdd(wt)
 
   // ---- 中央控制楼 ----
   buildBuilding()
@@ -985,8 +1075,6 @@ function buildArena() {
   for (const [lx, lz] of [[-33, -20], [33, -20], [-33, 20], [33, 20]]) buildLamp(lx, lz)
 
   // ---- 地面标线 ----
-  addGroundDecal(spawnMarkerCanvas('A'), 2.6, 2.6, -25.2, -11.7)
-  addGroundDecal(spawnMarkerCanvas('B'), 2.6, 2.6, 25.2, 11.7)
   // 门口警示条
   addGroundDecal(TEX.hazard.image, 2.4, 0.7, 0, 4.55)
   addGroundDecal(TEX.hazard.image, 2.4, 0.7, 0, -4.55)
@@ -1042,15 +1130,15 @@ function buildBuilding() {
   addBox({ w: 1.7, h: 0.9, d: 1.2, x: -3.4, y: H + 0.28 + 0.45, z: -1.5, mat: new THREE.MeshStandardMaterial({ color: 0x8a9299 }), collide: false, solid: true })
   addBox({ w: 0.9, h: 0.08, d: 0.7, x: -3.4, y: H + 0.28 + 0.94, z: -1.5, mat: new THREE.MeshStandardMaterial({ color: 0x4a5157 }), collide: false, solid: false })
   const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 2.6, 6), new THREE.MeshStandardMaterial({ color: 0x30363d }))
-  pole.position.set(4.2, H + 0.28 + 1.3, 2.2); pole.castShadow = true; scene.add(pole)
+  pole.position.set(4.2, H + 0.28 + 1.3, 2.2); pole.castShadow = true; worldAdd(pole)
   const tip = new THREE.Mesh(new THREE.SphereGeometry(0.12, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff4433 }))
-  tip.position.set(4.2, H + 0.28 + 2.62, 2.2); scene.add(tip)
+  tip.position.set(4.2, H + 0.28 + 2.62, 2.2); worldAdd(tip)
   // 室内吸顶灯（视觉 + 一点暖光，避免室内全黑）
   addBox({ w: 0.8, h: 0.06, d: 0.2, x: 0, y: H - 0.12, z: -1.2, mat: new THREE.MeshBasicMaterial({ color: 0xffe9b8 }), collide: false, solid: false, cast: false })
   addBox({ w: 0.8, h: 0.06, d: 0.2, x: 0, y: H - 0.12, z: 1.2, mat: new THREE.MeshBasicMaterial({ color: 0xffe9b8 }), collide: false, solid: false, cast: false })
   const roomLight = new THREE.PointLight(0xffd9a0, 9, 12, 2)
   roomLight.position.set(0, H - 0.5, 0)
-  scene.add(roomLight)
+  worldAdd(roomLight)
 
   // 室内掩体箱
   buildCrate(3.7, -2.1, 1.1, 0)
@@ -1058,7 +1146,7 @@ function buildBuilding() {
   // 外立面细节：落水管、线管、空调外机、配电箱
   const pipeMat = new THREE.MeshStandardMaterial({ color: 0x3a3f44, roughness: 0.6, metalness: 0.5 })
   const drain = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 2.9, 8), pipeMat)
-  drain.position.set(hw + 0.55, 1.5, hd - 0.4); drain.castShadow = true; scene.add(drain)
+  drain.position.set(hw + 0.55, 1.5, hd - 0.4); drain.castShadow = true; worldAdd(drain)
   addBox({ w: 11.6, h: 0.05, d: 0.05, x: 0, y: 2.72, z: hd + 0.2, mat: pipeMat, collide: false, solid: false, cast: false })
   addBox({ w: 0.05, h: 0.05, d: 6.8, x: hw + 0.2, y: 2.72, z: 0, mat: pipeMat, collide: false, solid: false, cast: false })
   // 空调外机（挂南墙）
@@ -1166,21 +1254,415 @@ function buildBarrel(x, z, colorKey) {
   m.position.set(x, h / 2, z)
   m.castShadow = true; m.receiveShadow = true
   m.userData.solid = true
-  scene.add(m)
+  worldAdd(m)
   colliders.push({ x, y: h / 2, z, w: r * 2, h, d: r * 2 })
 }
 
 function buildLamp(x, z) {
   const mat = new THREE.MeshStandardMaterial({ color: 0x3a4046 })
   const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 6.2, 8), mat)
-  pole.position.set(x, 3.1, z); pole.castShadow = true; scene.add(pole)
+  pole.position.set(x, 3.1, z); pole.castShadow = true; worldAdd(pole)
   const dir = Math.sign(x) || 1
   const arm = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.09, 0.09), mat)
-  arm.position.set(x - dir * 0.4, 6.1, z); arm.castShadow = true; scene.add(arm)
+  arm.position.set(x - dir * 0.4, 6.1, z); arm.castShadow = true; worldAdd(arm)
   const head = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.14, 0.28), new THREE.MeshBasicMaterial({ color: 0xfff2c4 }))
-  head.position.set(x - dir * 0.95, 6.02, z); scene.add(head)
+  head.position.set(x - dir * 0.95, 6.02, z); worldAdd(head)
 }
 
+
+/* ============ 地图注册表 & 切换 ============ */
+const MAPS = {
+  depot: {
+    name: '货运堆场', desc: '工业区 · 货柜与仓库', w: 70, d: 45, theme: 'depot',
+    targets: [[-15, 18, 1.2], [0, 13, 3.2], [18, -2, 1.2]],
+    build: buildDepot,
+    swatch: 'linear-gradient(90deg,#3d5c78,#c8b594,#e8c795)',
+  },
+  town: {
+    name: '荒漠小镇', desc: '黄沙土坯房 · 黄昏', w: 64, d: 42, theme: 'town',
+    targets: [[-18, 17, 1.2], [0, 16, 3.2], [18, 2, 1.2]],
+    build: buildTown,
+    swatch: 'linear-gradient(90deg,#6a6f86,#e8b078,#b98a62)',
+  },
+  snow: {
+    name: '雪地哨所', desc: '雪原哨塔 · 冷光', w: 64, d: 42, theme: 'snow',
+    targets: [[-18, 17, 1.2], [0, 16, 3.2], [18, 2, 1.2]],
+    build: buildSnowOutpost,
+    swatch: 'linear-gradient(90deg,#8fa0b2,#eef2f5,#bfc9d3)',
+  },
+}
+
+function switchMap(mapId) {
+  const m = MAPS[mapId]
+  if (!m) return
+  currentMapId = mapId
+  // 清掉旧地图
+  if (MAP_ROOT) {
+    scene.remove(MAP_ROOT)
+    MAP_ROOT.traverse(o => {
+      if (o.isMesh) {
+        if (o.geometry) o.geometry.dispose()
+        const mats = Array.isArray(o.material) ? o.material : [o.material]
+        for (const mt of mats) { if (mt && mt.dispose) mt.dispose() }
+      }
+    })
+  }
+  MAP_ROOT = new THREE.Group()
+  scene.add(MAP_ROOT)
+  colliders.length = 0
+  wallMeshes.length = 0
+  ARENA.w = m.w; ARENA.d = m.d
+  applyTheme(m.theme)
+  m.build()
+  addSpawnMarkers()
+  collectWalls()
+  setupWeather(m.theme)
+  resetTargets()
+  updateMapUI()
+  dlog('地图：' + m.name)
+}
+
+function addSpawnMarkers() {
+  const ax = -ARENA.w * 0.36, az = -ARENA.d * 0.26
+  addGroundDecal(spawnMarkerCanvas('A'), 2.6, 2.6, ax, az)
+  addGroundDecal(spawnMarkerCanvas('B'), 2.6, 2.6, -ax, -az)
+}
+
+/* ============ 雪天粒子（只有雪地地图开） ============ */
+function setupWeather(themeKey) {
+  if (snowPoints) {
+    scene.remove(snowPoints)
+    snowPoints.geometry.dispose(); snowPoints.material.dispose(); snowPoints = null
+  }
+  if (themeKey !== 'snow') return
+  const N = 1400
+  const geo = new THREE.BufferGeometry()
+  const arr = new Float32Array(N * 3)
+  for (let i = 0; i < N; i++) {
+    arr[i * 3] = (Math.random() - .5) * 44
+    arr[i * 3 + 1] = Math.random() * 16
+    arr[i * 3 + 2] = (Math.random() - .5) * 44
+  }
+  geo.setAttribute('position', new THREE.BufferAttribute(arr, 3))
+  const mat = new THREE.PointsMaterial({ color: 0xffffff, size: 0.075, transparent: true, opacity: 0.8, depthWrite: false, sizeAttenuation: true })
+  snowPoints = new THREE.Points(geo, mat)
+  snowPoints.frustumCulled = false
+  scene.add(snowPoints)
+}
+
+function updateWeather(dt) {
+  if (!snowPoints) return
+  const pos = snowPoints.geometry.attributes.position
+  const a = pos.array
+  const n = pos.count
+  const px = me ? me.pos.x : 0, pz = me ? me.pos.z : 0
+  const t = performance.now() * 0.001
+  for (let i = 0; i < n; i++) {
+    const j = i * 3
+    a[j + 1] -= dt * (1.8 + (i % 5) * 0.25)
+    a[j] += dt * (0.5 + Math.sin(t + i) * 0.35)
+    a[j + 2] += dt * 0.25
+    if (a[j + 1] < 0) {
+      a[j + 1] = 14 + Math.random() * 3
+      a[j] = (Math.random() - .5) * 44
+      a[j + 2] = (Math.random() - .5) * 44
+    }
+    if (a[j] > 22) a[j] -= 44
+  }
+  pos.needsUpdate = true
+  snowPoints.position.set(px, 0, pz)
+}
+
+/* ============ 通用地图部件：外墙 / 土坯房 / 土塔 / 集市摊 / 瞭望塔 ============ */
+function buildPerimeterWalls(opts) {
+  const o = opts || {}
+  const halfW = ARENA.w / 2, halfD = ARENA.d / 2
+  const wallH = o.h || 3.0, wallT = o.t || 0.5
+  const capCol = o.capColor != null ? o.capColor : 0xc2bcae
+  const baseCol = o.baseColor != null ? o.baseColor : 0x6f6a60
+  const texName = o.tex || 'concrete'
+  const wallColor = o.wallColor != null ? o.wallColor : 0xffffff
+  const pillarColor = o.pillarColor != null ? o.pillarColor : 0xc8c2b4
+  const sm = o.snowCap ? new THREE.MeshStandardMaterial({ color: 0xeef3f8, roughness: 0.88, metalness: 0 }) : null
+  const mk = (w, d, x, z) => {
+    const rep = Math.max(2, Math.round(Math.max(w, d) / 1.5))
+    addBox({ w, h: wallH, d, x, y: wallH / 2, z, mat: L(texName, rep, 2, { color: wallColor }), collide: false, solid: true })
+    addBox({ w: w + (w > d ? 0 : 0.24), h: 0.16, d: d + (d > w ? 0 : 0.24), x, y: wallH + 0.08, z, mat: L(texName, rep, 1, { color: capCol }), collide: false, solid: false, cast: false })
+    if (sm) addBox({ w: w + (w > d ? 0 : 0.3), h: 0.09, d: d + (d > w ? 0 : 0.3), x, y: wallH + 0.2, z, mat: sm, collide: false, solid: false, cast: false })
+    addBox({ w: w + 0.14, h: 0.38, d: d + 0.14, x, y: 0.19, z, mat: new THREE.MeshStandardMaterial({ color: baseCol, roughness: 0.9 }), collide: false, solid: false, cast: false })
+  }
+  mk(ARENA.w + 1.4, wallT, 0, -halfD - wallT / 2)
+  mk(ARENA.w + 1.4, wallT, 0, halfD + wallT / 2)
+  mk(wallT, ARENA.d + 1.4, -halfW - wallT / 2, 0)
+  mk(wallT, ARENA.d + 1.4, halfW + wallT / 2, 0)
+  const pilMat = L(texName, 1, 2, { color: pillarColor })
+  const step = o.pillarStep || 10
+  for (let px = -halfW; px <= halfW; px += step) {
+    for (const pz of [-halfD - wallT / 2, halfD + wallT / 2]) {
+      addBox({ w: 0.8, h: wallH + 0.4, d: 0.8, x: px, y: (wallH + 0.4) / 2, z: pz, mat: pilMat, collide: false, solid: true })
+      if (sm) addBox({ w: 0.86, h: 0.08, d: 0.86, x: px, y: wallH + 0.44, z: pz, mat: sm, collide: false, solid: false, cast: false })
+    }
+  }
+  for (let pz = -halfD + 7.5; pz <= halfD - 7.5; pz += 9) {
+    for (const px of [-halfW - wallT / 2, halfW + wallT / 2]) {
+      addBox({ w: 0.8, h: wallH + 0.4, d: 0.8, x: px, y: (wallH + 0.4) / 2, z: pz, mat: pilMat, collide: false, solid: true })
+      if (sm) addBox({ w: 0.86, h: 0.08, d: 0.86, x: px, y: wallH + 0.44, z: pz, mat: sm, collide: false, solid: false, cast: false })
+    }
+  }
+}
+
+// 土坯/混凝土小屋：有门洞、两侧可翻越窗洞、平屋顶
+function buildHut(x, z, w, d, h, opt) {
+  opt = opt || {}
+  const t = 0.32
+  const wallColor = opt.wallColor != null ? opt.wallColor : 0xe0c293
+  const wallMat = L('concrete', Math.max(2, Math.round(w / 3.2)), Math.max(1, Math.round(h / 2.6)), { color: wallColor })
+  const doorW = 1.8, winW = 1.6
+  const doorSide = opt.door === 'n' ? -1 : 1   // 默认南面(+z)
+  // 南北墙（带门洞 / 背墙）
+  for (const side of [-1, 1]) {
+    const zz = z + side * d / 2
+    if (side === doorSide) {
+      const segW = (w - doorW) / 2
+      addBox({ w: segW, h, d: t, x: x - (doorW / 2 + segW / 2), y: h / 2, z: zz, mat: wallMat, collide: true })
+      addBox({ w: segW, h, d: t, x: x + (doorW / 2 + segW / 2), y: h / 2, z: zz, mat: wallMat, collide: true })
+      // 门楣
+      const lintelH = h - 2.3
+      if (lintelH > 0.05) addBox({ w: doorW + 0.1, h: lintelH, d: t, x, y: 2.3 + lintelH / 2, z: zz, mat: wallMat, collide: false })
+      const fm = new THREE.MeshStandardMaterial({ color: 0x4e3a24, roughness: 0.85 })
+      addBox({ w: 0.14, h: 2.3, d: t + 0.08, x: x - doorW / 2, y: 1.15, z: zz, mat: fm, collide: false, solid: false })
+      addBox({ w: 0.14, h: 2.3, d: t + 0.08, x: x + doorW / 2, y: 1.15, z: zz, mat: fm, collide: false, solid: false })
+    } else {
+      addBox({ w, h, d: t, x, y: h / 2, z: zz, mat: wallMat, collide: true })
+      // 背墙装饰小窗
+      addBox({ w: 1.2, h: 0.9, d: 0.05, x: x + (opt.winOff || 0), y: 1.65, z: zz + side * (t / 2 + 0.01), mat: new THREE.MeshStandardMaterial({ color: 0x2a2118, roughness: 0.9 }), collide: false, solid: false, cast: false })
+    }
+  }
+  // 东西墙（带窗洞，可翻越）
+  const winZ = opt.winZ || 0
+  for (const side of [-1, 1]) {
+    const xx = x + side * w / 2
+    // 窗台以下
+    addBox({ w: t, h: 1.1, d: d, x: xx, y: 0.55, z: z, mat: wallMat, collide: true })
+    // 窗楣
+    addBox({ w: t, h: h - 2.1, d: d, x: xx, y: (h + 2.1) / 2, z: z, mat: wallMat, collide: false })
+    // 窗两边的墙
+    const segD = (d - winW) / 2
+    addBox({ w: t, h, d: segD, x: xx, y: h / 2, z: z - (winW / 2 + segD / 2), mat: wallMat, collide: true })
+    addBox({ w: t, h, d: segD, x: xx, y: h / 2, z: z + (winW / 2 + segD / 2), mat: wallMat, collide: true })
+    // 窗框
+    const fm = new THREE.MeshStandardMaterial({ color: 0x4e3a24, roughness: 0.85 })
+    addBox({ w: t + 0.1, h: 0.08, d: winW + 0.1, x: xx, y: 1.12, z, mat: fm, collide: false, solid: false })
+    addBox({ w: t + 0.1, h: 0.08, d: winW + 0.1, x: xx, y: 2.1, z, mat: fm, collide: false, solid: false })
+    addBox({ w: t + 0.08, h: 1.0, d: 0.08, x: xx, y: 1.6, z: z - winW / 2, mat: fm, collide: false, solid: false })
+    addBox({ w: t + 0.08, h: 1.0, d: 0.08, x: xx, y: 1.6, z: z + winW / 2, mat: fm, collide: false, solid: false })
+  }
+  // 室内地面
+  addBox({ w: w - 0.4, h: 0.06, d: d - 0.4, x, y: 0.03, z, mat: L('concrete', Math.max(2, Math.round(w / 2.2)), Math.max(2, Math.round(d / 2.2)), { color: opt.floorColor != null ? opt.floorColor : 0x8a7a60 }), collide: false, solid: true, cast: false })
+  // 屋顶
+  const roofCol = opt.roofColor != null ? opt.roofColor : 0x9a7a55
+  addBox({ w: w + 0.7, h: 0.22, d: d + 0.7, x, y: h + 0.11, z, mat: L('concrete', Math.max(2, Math.round(w / 2.4)), Math.max(2, Math.round(d / 2.4)), { color: roofCol }), collide: false, solid: true })
+  // 女儿墙（矮）
+  const parMat = L('concrete', Math.max(2, Math.round(w / 3)), 1, { color: wallColor })
+  addBox({ w: w + 0.7, h: 0.28, d: 0.18, x, y: h + 0.36, z: z - d / 2 - 0.26, mat: parMat, collide: false, solid: false })
+  addBox({ w: w + 0.7, h: 0.28, d: 0.18, x, y: h + 0.36, z: z + d / 2 + 0.26, mat: parMat, collide: false, solid: false })
+  addBox({ w: 0.18, h: 0.28, d: d + 0.7, x: x - w / 2 - 0.26, y: h + 0.36, z, mat: parMat, collide: false, solid: false })
+  addBox({ w: 0.18, h: 0.28, d: d + 0.7, x: x + w / 2 + 0.26, y: h + 0.36, z, mat: parMat, collide: false, solid: false })
+  // 屋顶挑出的木梁（土坯房特征）
+  const beamMat = new THREE.MeshStandardMaterial({ color: 0x5c4630, roughness: 0.85 })
+  for (let i = -1; i <= 1; i++) {
+    addBox({ w: 0.14, h: 0.14, d: d + 1.4, x: x + i * (w / 3.2), y: h - 0.18, z, mat: beamMat, collide: false, solid: false })
+  }
+  // 室内一个掩体箱
+  buildCrate(x + w * 0.22, z - d * 0.18, 1.0, 0)
+}
+
+function buildAdobeTower(x, z, h) {
+  const w = 3.6, d = 3.6
+  const mat = L('concrete', 2, Math.max(2, Math.round(h / 2.2)), { color: 0xd9bf95 })
+  addBox({ w, h, d, x, y: h / 2, z, mat, collide: true })
+  const capMat = L('concrete', 2, 1, { color: 0xc2a575 })
+  addBox({ w: w + 0.55, h: 0.22, d: d + 0.55, x, y: h + 0.11, z, mat: capMat, collide: false, solid: true })
+  // 垛口
+  for (const [dx, dz, ww, dd] of [[0, -d / 2 - 0.1, 0.9, 0.22], [0, d / 2 + 0.1, 0.9, 0.22], [-d / 2 - 0.1, 0, 0.22, 0.9], [d / 2 + 0.1, 0, 0.22, 0.9]]) {
+    addBox({ w: ww, h: 0.42, d: dd, x: x + dx, y: h + 0.45, z: z + dz, mat: capMat, collide: false, solid: false })
+  }
+  // 木梁挑檐
+  const woodMat = new THREE.MeshStandardMaterial({ color: 0x5a4630, roughness: 0.85 })
+  for (const dz of [-1.2, 1.2]) addBox({ w: w + 1.0, h: 0.12, d: 0.12, x, y: h - 0.32, z: z + dz, mat: woodMat, collide: false, solid: false })
+  // 窄窗
+  addBox({ w: 0.55, h: 0.9, d: 0.06, x, y: h * 0.62, z: z + d / 2 + 0.02, mat: new THREE.MeshStandardMaterial({ color: 0x1b1a17, roughness: 0.9 }), collide: false, solid: false, cast: false })
+}
+
+function buildStall(x, z, tint) {
+  const fabric = L('fabric', 1, 1, { color: tint })
+  const canopy = addBox({ w: 3.0, h: 0.05, d: 2.4, x, y: 2.45, z, mat: fabric, collide: false, solid: false })
+  canopy.rotation.x = 0.06
+  const postMat = new THREE.MeshStandardMaterial({ color: 0x5a4630, roughness: 0.85 })
+  for (const sx of [-1.3, 1.3]) for (const sz of [-1.0, 1.0]) {
+    addBox({ w: 0.1, h: 2.45, d: 0.1, x: x + sx, y: 1.225, z: z + sz, mat: postMat, collide: false, solid: true })
+  }
+  addBox({ w: 2.4, h: 0.95, d: 0.7, x, y: 0.475, z: z + 0.7, mat: L('wood', 2, 1, { color: 0xb08a5a }), collide: true })
+  addBox({ w: 0.55, h: 0.45, d: 0.45, x: x - 0.6, y: 1.175, z: z + 0.7, mat: L('wood', 1, 1, { color: 0xc09a64 }), collide: false, solid: true })
+  addBox({ w: 0.5, h: 0.35, d: 0.4, x: x + 0.5, y: 1.125, z: z + 0.7, mat: L('wood', 1, 1, { color: 0x9a764a }), collide: false, solid: true })
+}
+
+function buildWatchtower(x, z, H) {
+  H = H || 5.4
+  const mat = new THREE.MeshStandardMaterial({ color: 0x4a545e, roughness: 0.7, metalness: 0.4 })
+  for (const sx of [-1.2, 1.2]) for (const sz of [-1.2, 1.2]) {
+    addBox({ w: 0.22, h: H, d: 0.22, x: x + sx, y: H / 2, z: z + sz, mat, collide: true, solid: true })
+  }
+  // 斜撑（视觉）
+  for (const s of [-1, 1]) {
+    addBox({ w: 0.1, h: 3.2, d: 0.1, x: x + s * 0.85, y: 2.2, z: z - 1.2, mat, collide: false, solid: false, rotY: 0 })
+  }
+  // 平台
+  addBox({ w: 3.0, h: 0.18, d: 3.0, x, y: H + 0.09, z, mat: L('wood', 2, 2, { color: 0x9a7d58 }), collide: false, solid: true })
+  // 栏杆
+  const rail = 1.0
+  for (const [dx, dz, ww, dd] of [[0, -1.45, 3.0, 0.08], [0, 1.45, 3.0, 0.08], [-1.45, 0, 0.08, 3.0], [1.45, 0, 0.08, 3.0]]) {
+    addBox({ w: ww, h: 0.08, d: dd, x: x + dx, y: H + 1.0, z: z + dz, mat, collide: false, solid: false })
+  }
+  // 顶棚 + 积雪
+  addBox({ w: 3.3, h: 0.12, d: 3.3, x, y: H + 2.25, z, mat, collide: false, solid: false })
+  for (const sx of [-1.5, 1.5]) for (const sz of [-1.5, 1.5]) {
+    addBox({ w: 0.1, h: 2.1, d: 0.1, x: x + sx, y: H + 1.2, z: z + sz, mat, collide: false, solid: false })
+  }
+  addBox({ w: 3.4, h: 0.08, d: 3.4, x, y: H + 2.35, z, mat: new THREE.MeshStandardMaterial({ color: 0xeef3f8, roughness: 0.9 }), collide: false, solid: false })
+  // 梯子（视觉）
+  const ladMat = new THREE.MeshStandardMaterial({ color: 0x3a4046, roughness: 0.6, metalness: 0.5 })
+  for (const sx of [-0.25, 0.25]) addBox({ w: 0.06, h: H, d: 0.06, x: x + sx, y: H / 2, z: z - 1.35, mat: ladMat, collide: false, solid: false })
+  for (let i = 1; i < 8; i++) addBox({ w: 0.55, h: 0.05, d: 0.05, x, y: i * 0.65, z: z - 1.35, mat: ladMat, collide: false, solid: false })
+}
+
+/* ============ 地图：荒漠小镇 ============ */
+function buildTown() {
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(ARENA.w + 70, ARENA.d + 70), L('ground', 44, 38, { color: 0xd8b88a, roughness: 1 }))
+  ground.rotation.x = -Math.PI / 2
+  ground.receiveShadow = true
+  ground.userData.solid = true
+  worldAdd(ground)
+
+  buildPerimeterWalls({ h: 3.0, t: 0.5, wallColor: 0xe0c59a, capColor: 0xc9a877, pillarColor: 0xd8bd94, baseColor: 0x7a664a, pillarStep: 8 })
+
+  // 远景剪影
+  const farMat = new THREE.MeshStandardMaterial({ color: 0xb39b7c, roughness: 1 })
+  const farMat2 = new THREE.MeshStandardMaterial({ color: 0x9a866c, roughness: 1 })
+  const far = [[-6, -50, 40, 10, 10, farMat], [46, -30, 20, 8, 14, farMat2], [-52, 10, 10, 9, 34, farMat2], [40, 36, 26, 7, 10, farMat], [0, 48, 44, 6, 9, farMat]]
+  for (const [x, z, w, h, d, mat] of far) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat)
+    m.position.set(x, h / 2, z); m.castShadow = false; m.receiveShadow = false; worldAdd(m)
+  }
+
+  // 土坯房两栋 + 土塔两座
+  buildHut(-12, -8, 9, 7, 3.1, { wallColor: 0xe2c79a, roofColor: 0x9c7a52, door: 's' })
+  buildHut(12, 9, 9, 7, 3.1, { wallColor: 0xd9bd90, roofColor: 0x8f6f4b, door: 'n' })
+  buildAdobeTower(-27, 13, 6.2)
+  buildAdobeTower(26, -13, 6.2)
+  // 集市摊位
+  buildStall(-5, 5, 0xc25b3a)
+  buildStall(5, -5, 0x3f6b8a)
+
+  // 残墙
+  buildBrick(-18, 4, 6, 'x', 1.8)
+  buildBrick(18, -4, 6, 'x', 1.8)
+  buildBrick(-2, -14, 6, 'z', 2.2)
+  buildBrick(2, 14, 6, 'z', 2.2)
+  buildBrick(-28, -12, 5, 'z', 1.9)
+  buildBrick(28, 12, 5, 'z', 1.9)
+  // 路障
+  buildBarrier(-8, -12, 'x'); buildBarrier(8, 12, 'x')
+  buildBarrier(-16, 15, 'x'); buildBarrier(16, -15, 'x')
+  buildBarrier(-30, 2, 'z'); buildBarrier(30, -2, 'z')
+  buildBarrier(0, 8, 'x'); buildBarrier(0, -8, 'x')
+  // 沙袋
+  buildSandbags(-13, -2, 'x', 2.8, 1); buildSandbags(13, 2, 'x', 2.8, 1)
+  buildSandbags(-22, 7, 'z', 2.8, 2); buildSandbags(22, -7, 'z', 2.8, 2)
+  buildSandbags(9, -10, 'x', 3.0, 1); buildSandbags(-9, 10, 'x', 3.0, 1)
+  // 木箱
+  buildCrate(-20, -4, 1.2, 0); buildCrate(-20, -4, 1.2, 1.2)
+  buildCrate(20, 4, 1.2, 0); buildCrate(20, 4, 1.2, 1.2)
+  buildCrate(-6, -13, 1.4, 0); buildCrate(6, 13, 1.4, 0)
+  buildCrate(-15, 14, 1.2, 0); buildCrate(15, -14, 1.2, 0)
+  // 油桶
+  for (const [bx, bz, ck] of [[-24, 15, 'red'], [-24.7, 15.5, 'gray'], [24, -15, 'red'], [24.7, -15.5, 'gray'], [-9, -18, 'blue'], [9, 18, 'blue']]) buildBarrel(bx, bz, ck)
+  // 路灯
+  for (const [lx, lz] of [[-30, -19], [30, -19], [-30, 19], [30, 19]]) buildLamp(lx, lz)
+  // 门口警示
+  addGroundDecal(TEX.hazard.image, 2.0, 0.6, -12, -4.3)
+  addGroundDecal(TEX.hazard.image, 2.0, 0.6, 12, 5.3)
+}
+
+/* ============ 地图：雪地哨所 ============ */
+function buildSnowOutpost() {
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(ARENA.w + 70, ARENA.d + 70), new THREE.MeshStandardMaterial({ map: tex('snow', 30, 24), roughness: 0.92, metalness: 0 }))
+  ground.rotation.x = -Math.PI / 2
+  ground.receiveShadow = true
+  ground.userData.solid = true
+  worldAdd(ground)
+
+  const snowMat = new THREE.MeshStandardMaterial({ color: 0xeef3f8, roughness: 0.9, metalness: 0 })
+  const snowCap = (x, z, w, d, y) => addBox({ w, h: 0.08, d, x, y, z, mat: snowMat, collide: false, solid: false, cast: false })
+
+  buildPerimeterWalls({ h: 3.2, t: 0.48, wallColor: 0xc3cdd7, capColor: 0xdbe3ea, pillarColor: 0xb9c3cd, baseColor: 0x6f7a85, pillarStep: 9, snowCap: true })
+
+  // 远景
+  const farMat = new THREE.MeshStandardMaterial({ color: 0xaab7c4, roughness: 1 })
+  const farMat2 = new THREE.MeshStandardMaterial({ color: 0x93a1af, roughness: 1 })
+  const far = [[0, -56, 60, 14, 12, farMat], [52, -30, 22, 10, 14, farMat2], [-54, 6, 10, 12, 40, farMat2], [46, 40, 30, 9, 10, farMat], [-40, 46, 18, 8, 10, farMat2]]
+  for (const [x, z, w, h, d, mat] of far) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat)
+    m.position.set(x, h / 2, z); m.castShadow = false; m.receiveShadow = false; worldAdd(m)
+  }
+
+  // 两座营房
+  buildHut(-12, -8, 9, 7, 3.1, { wallColor: 0xc0ccd6, roofColor: 0x9aa7b3, door: 's' })
+  buildHut(12, 9, 9, 7, 3.1, { wallColor: 0xb7c4cf, roofColor: 0x8f9caa, door: 'n' })
+  snowCap(-12, -8, 9.7, 7.7, 3.33)
+  snowCap(12, 9, 9.7, 7.7, 3.33)
+
+  // 集装箱 + 雪顶
+  const conts = [[-16, -17, 6, 'x', 'blue'], [16, 17, 6, 'x', 'red'], [-28, 5, 6, 'z', 'gray'], [28, -5, 6, 'z', 'green'], [0, -17, 6, 'x', 'gray']]
+  for (const [cx, cz, len, ax, ck] of conts) {
+    buildContainer(cx, cz, len, ax, ck)
+    if (ax === 'x') snowCap(cx, cz, len + 0.1, 2.5, 2.65)
+    else snowCap(cx, cz, 2.5, len + 0.1, 2.65)
+  }
+  // 瞭望塔
+  buildWatchtower(-26, 13, 5.4)
+  buildWatchtower(26, -13, 5.4)
+
+  // 残墙（带雪）
+  buildBrick(-18, 4, 6, 'x', 1.8)
+  buildBrick(18, -4, 6, 'x', 1.8)
+  buildBrick(-2, -14, 6, 'z', 2.2)
+  buildBrick(2, 14, 6, 'z', 2.2)
+  snowCap(-18, 4, 6.2, 0.6, 1.92); snowCap(18, -4, 6.2, 0.6, 1.92)
+  snowCap(-2, -14, 0.6, 6.2, 2.32); snowCap(2, 14, 0.6, 6.2, 2.32)
+
+  // 路障 / 沙袋
+  buildBarrier(-8, -12, 'x'); buildBarrier(8, 12, 'x')
+  buildBarrier(-16, 15, 'x'); buildBarrier(16, -15, 'x')
+  buildBarrier(-30, 2, 'z'); buildBarrier(30, -2, 'z')
+  buildBarrier(0, 8, 'x'); buildBarrier(0, -8, 'x')
+  buildSandbags(-13, -2, 'x', 2.8, 1); buildSandbags(13, 2, 'x', 2.8, 1)
+  buildSandbags(-21, 2, 'z', 2.8, 2); buildSandbags(21, -2, 'z', 2.8, 2)
+  buildSandbags(9, -10, 'x', 3.0, 1); buildSandbags(-9, 10, 'x', 3.0, 1)
+
+  // 木箱（带雪顶）
+  buildCrate(-20, -4, 1.2, 0); snowCap(-20, -4, 1.3, 1.3, 1.26)
+  buildCrate(-20, -4, 1.2, 1.2); snowCap(-20, -4, 1.3, 1.3, 2.46)
+  buildCrate(20, 4, 1.2, 0); snowCap(20, 4, 1.3, 1.3, 1.26)
+  buildCrate(-6, -13, 1.4, 0); snowCap(-6, -13, 1.5, 1.5, 1.46)
+  buildCrate(6, 13, 1.4, 0); snowCap(6, 13, 1.5, 1.5, 1.46)
+  buildCrate(-15, 14, 1.2, 0); buildCrate(15, -14, 1.2, 0)
+
+  for (const [bx, bz, ck] of [[-24, 15, 'red'], [-24.7, 15.5, 'gray'], [24, -15, 'red'], [24.7, -15.5, 'gray'], [-9, -18, 'blue'], [9, 18, 'blue']]) buildBarrel(bx, bz, ck)
+  for (const [lx, lz] of [[-30, -19], [30, -19], [-30, 19], [30, 19]]) buildLamp(lx, lz)
+  addGroundDecal(TEX.hazard.image, 2.0, 0.6, -12, -4.3)
+  addGroundDecal(TEX.hazard.image, 2.0, 0.6, 12, 5.3)
+}
 
 /* ============ 玩家 ============ */
 function makeAvatar(color) {
@@ -1547,10 +2029,9 @@ function resetTargets() {
     t.base.geometry.dispose(); t.base.material.dispose()
   }
   practiceTargets.length = 0
-  // 三个靶：两个地面高度、一个高的（需要抬头/跳）
-  spawnTarget(-15, 18, 1.2)
-  spawnTarget(0, 13, 3.2)
-  spawnTarget(18, -2, 1.2)
+  // 靶位随地图变化（三个靶：两个地面、一个高的）
+  const m = MAPS[currentMapId] || MAPS.depot
+  for (const [x, z, y] of (m.targets || [])) spawnTarget(x, z, y)
 }
 
 function tickTargets() {
@@ -1679,7 +2160,8 @@ function spark(point) {
 /* ============ P2P ============ */
 let netSend = {}   // 各种 action
 
-async function startRoom(code) {
+async function startRoom(code, isCreator) {
+  mapSynced = !!isCreator
   // 先用假 UI 表示"正在连接"，失败要能退回去
   $('#roomCode').textContent = code
   $('#waitHint').textContent = '正在连接…'
@@ -1711,9 +2193,19 @@ async function startRoom(code) {
   const posAct = room.makeAction('pos')     // 位置广播
   const hitAct = room.makeAction('hit')     // 命中上报
   const startAct = room.makeAction('start') // 开局广播
+  const mapAct = room.makeAction('map')     // 地图同步
   netSend.pos = posAct.send
   netSend.hit = hitAct.send
   netSend.start = startAct.send
+  netSend.map = mapAct.send
+
+  mapAct.onMessage((data) => {
+    if (!data || !MAPS[data.m]) return
+    mapSynced = true
+    if (data.m === currentMapId) return
+    if (roundActive) return
+    switchMap(data.m)
+  })
 
   posAct.onMessage((data, { peerId }) => {
     const p = players.get(peerId)
@@ -1775,6 +2267,8 @@ async function startRoom(code) {
   room.onPeerJoin(({ peerId, userId }) => {
     addRemote(peerId, userId)
     dlog('有人加入 ' + String(userId).slice(0, 6))
+    // 把当前地图同步给新加入的人（只有已确认地图的一方才发送，避免新加入者反向覆盖房主的选择）
+    if (mapSynced) setTimeout(() => { netSend.map?.({ m: currentMapId }, { target: peerId }).catch(() => {}) }, 300)
   }, { replay: true })
   room.onPeerLeave(({ peerId }) => {
     removeRemote(peerId)
@@ -2101,6 +2595,7 @@ function loop() {
   tickReload()
   tickTargets()
   updateViewModel(dt)
+  updateWeather(dt)
   if (wasAir && me.onGround && yBefore > 0.3) sfxLand()
   if (!wasAir && !me.onGround && me.pos.y > 0) sfxJump()
 
@@ -2156,6 +2651,41 @@ function showBlocker(reason) {
     </div>`
 }
 
+/* ============ 地图选择 UI ============ */
+function initMapUI() {
+  const wrap = $('#mapBtns')
+  if (!wrap) return
+  wrap.innerHTML = ''
+  for (const [id, m] of Object.entries(MAPS)) {
+    const b = document.createElement('button')
+    b.type = 'button'
+    b.className = 'ghost mapbtn'
+    b.dataset.map = id
+    b.innerHTML = `<b>${m.name}</b><span>${m.desc}</span><i class="swatch" style="background:${m.swatch}"></i>`
+    b.onclick = () => chooseMap(id)
+    wrap.appendChild(b)
+  }
+  updateMapUI()
+}
+
+function updateMapUI() {
+  document.querySelectorAll('.mapbtn').forEach(b => b.classList.toggle('active', b.dataset.map === currentMapId))
+  const m = MAPS[currentMapId]
+  const md = $('#mapDesc')
+  if (md && m) md.textContent = m.name + ' — ' + m.desc
+  const rm = $('#roomMap')
+  if (rm && m) rm.textContent = '地图：' + m.name
+}
+
+function chooseMap(id) {
+  if (!MAPS[id]) return
+  if (roundActive) { alert('对局进行中，不能换地图'); return }
+  if (id === currentMapId) return
+  mapSynced = true
+  switchMap(id)
+  netSend.map?.({ m: id }).catch(() => {})
+}
+
 async function boot() {
   // 能力门禁：crypto.subtle 只在安全上下文（HTTPS / localhost）可用
   // 缺失时 Trystero 无法生成身份，建房会抛 crypto.subtle.generateKey undefined
@@ -2184,6 +2714,10 @@ async function boot() {
     reloading: false, reloadAt: 0, spray: 0, invulnUntil: 0, deathSeq: 0,
   }
 
+  // 地图选择按钮就绪
+  initMapUI()
+  updateMapUI()
+
   // 引擎就绪后才允许操作，避免"看得到按钮但点了没反应"
   $('#btnCreate').disabled = false
   $('#btnCreate').textContent = '建房间'
@@ -2193,13 +2727,13 @@ async function boot() {
 
   $('#btnCreate').onclick = () => {
     if (room) return
-    startRoom(Math.random().toString(36).slice(2, 6).toUpperCase()).catch(e => dlog('建房失败 ' + e.message))
+    startRoom(Math.random().toString(36).slice(2, 6).toUpperCase(), true).catch(e => dlog('建房失败 ' + e.message))
   }
   $('#btnJoin').onclick = () => {
     if (room) return
     const c = ($('#codeInput').value || '').trim().toUpperCase()
     if (c.length < 3) return alert('请输入房间码')
-    startRoom(c).catch(e => dlog('加入失败 ' + e.message))
+    startRoom(c, false).catch(e => dlog('加入失败 ' + e.message))
   }
   $('#btnDiag').onclick = () => {
     const d = $('#diag')
@@ -2261,6 +2795,10 @@ window.__game = {
   setAds(v) { ads = !!v },
   get ads() { return ads },
   getFov() { return camera ? camera.fov : 0 },
+  get currentMap() { return currentMapId },
+  get maps() { return Object.keys(MAPS) },
+  switchMap,
+  get arena() { return { w: ARENA.w, d: ARENA.d } },
   extendRound(ms) { if (roundActive) roundEndsAt = now() + ms },
   // 物理测试钩子
   setY(y) { if (me) me.pos.y = y },
