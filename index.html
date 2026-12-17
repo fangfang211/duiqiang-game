@@ -10,6 +10,13 @@
     font:14px/1.5 -apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
     user-select:none;-webkit-user-select:none}
   #c{display:block;width:100%;height:100%}
+  #scope{position:fixed;inset:0;pointer-events:none;z-index:14;display:none;background:radial-gradient(circle at 50% 50%, rgba(0,0,0,0) 0, rgba(0,0,0,0) 31vmin, rgba(0,0,0,.94) 34.5vmin, #000 37vmin)}
+  #scope .sh{position:absolute;left:50%;top:50%;width:66vmin;height:1px;background:rgba(0,0,0,.85);transform:translate(-50%,-50%)}
+  #scope .sv{position:absolute;left:50%;top:50%;width:1px;height:66vmin;background:rgba(0,0,0,.85);transform:translate(-50%,-50%)}
+  #scope .sd{position:absolute;left:50%;top:50%;width:5px;height:5px;margin:-2.5px 0 0 -2.5px;border-radius:50%;background:#c9302c}
+  #scope .sr{position:absolute;left:50%;top:50%;width:34vmin;height:34vmin;margin:-17vmin 0 0 -17vmin;border:1px solid rgba(255,90,70,.55);border-radius:50%}
+  #scope .sh::before,#scope .sh::after{content:'';position:absolute;top:-2px;width:2px;height:5px;background:rgba(0,0,0,.85)}
+  #scope .sh::before{left:22%}#scope .sh::after{right:22%}
   #grade{position:fixed;inset:0;pointer-events:none;z-index:15;
     background:radial-gradient(ellipse at 50% 48%, rgba(0,0,0,0) 46%, rgba(8,6,4,0.42) 100%);}
   /* HUD */
@@ -26,6 +33,9 @@
   #timer{font:700 26px/1 ui-monospace,Consolas,monospace;color:#e6edf3;min-width:74px;text-align:center}
   #timer.warn{color:#f85149}
   .scoreline{color:#8b949e;font-size:13px}
+  /* 受击方向指示 */
+  #dmgArc{position:absolute;left:50%;top:50%;width:260px;height:260px;margin:-130px 0 0 -130px;pointer-events:none;opacity:0;transition:opacity .32s ease-out;transform-origin:50% 50%}
+  #dmgArc::before{content:'';position:absolute;left:50%;top:18px;width:120px;height:18px;margin-left:-60px;border-radius:50% 50% 0 0/100% 100% 0 0;background:linear-gradient(to top,rgba(255,70,50,.95),rgba(255,70,50,0));box-shadow:0 0 18px rgba(255,60,40,.35)}
   /* 准星 */
   #cross{position:absolute;top:50%;left:50%;width:22px;height:22px;margin:-11px 0 0 -11px}
   #cross::before,#cross::after{content:"";position:absolute;background:#3fb950;opacity:.9}
@@ -100,6 +110,7 @@
 <canvas id="c"></canvas>
 
 <div id="grade"></div>
+<div id="scope"><i class="sh"></i><i class="sv"></i><i class="sd"></i><i class="sr"></i></div>
 <div id="hud">
   <div class="topbar">
     <div><b id="kills">0</b> <span class="scoreline">击杀</span></div>
@@ -108,6 +119,7 @@
     <div><b id="thits" style="color:#d29922">0</b> <span class="scoreline">打靶</span></div>
   </div>
   <div id="compass"><div id="compassStrip"></div><div id="compassNeedle"></div></div>
+  <div id="dmgArc"></div>
   <div id="cross"><span class="hdot"></span><span class="hdot2"></span></div>
   <div id="vitals">
     <div class="row"><span>生命</span><span id="hpnum">100</span></div>
@@ -345,9 +357,66 @@ function sfxHit(head) {
 }
 function sfxKill() { tone(660, 0.09, 0.16); setTimeout(() => tone(990, 0.12, 0.14), 70) }
 function sfxHurt() { noiseBurst(0.14, 0.22, 420); tone(90, 0.12, 0.14, 'sawtooth') }
-function sfxReload() { tone(420, 0.05, 0.1, 'square'); setTimeout(() => tone(300, 0.06, 0.1, 'square'), 160) }
+function sfxReload(ms) {
+  ms = ms || 1800
+  noiseBurst(0.05, 0.14, 1500)
+  setTimeout(() => tone(260, 0.06, 0.09, 'square'), 160)
+  setTimeout(() => { noiseBurst(0.06, 0.16, 900); tone(180, 0.05, 0.1, 'square') }, ms * 0.55)
+  setTimeout(() => { noiseBurst(0.05, 0.14, 1900); tone(320, 0.05, 0.08, 'square') }, ms * 0.82)
+}
+function sfxSwitch() {
+  noiseBurst(0.05, 0.12, 2400)
+  setTimeout(() => noiseBurst(0.04, 0.09, 1800), 90)
+}
+function sfxStep(vol, pan) {
+  const v = vol == null ? 1 : vol
+  noiseBurst(0.055, 0.07 * v, 520, pan || 0)
+  tone(70, 0.04, 0.05 * v, 'sine', pan || 0)
+}
+function sfxStepAt(x, z, strong) {
+  if (!me) return
+  const dx = x - me.pos.x, dz = z - me.pos.z
+  const dist = Math.hypot(dx, dz)
+  if (dist > 32) return
+  const rx = Math.cos(yaw), rz = -Math.sin(yaw)
+  const pan = dist > 0.01 ? clamp((dx * rx + dz * rz) / dist, -1, 1) * 0.8 : 0
+  const vol = clamp(1 - dist / 32, 0.05, 1) * (strong ? 0.85 : 0.6)
+  sfxStep(vol, pan)
+}
 function sfxJump() { tone(280, 0.05, 0.06) }
 function sfxLand() { noiseBurst(0.06, 0.1, 300) }
+
+/* 环境风声：低通噪声循环，按地图调音色/音量 */
+let ambience = null
+function startAmbience(themeKey) {
+  const a = audio(); if (!a || ambience) return
+  const len = Math.floor(a.sampleRate * 2)
+  const buf = a.createBuffer(1, len, a.sampleRate)
+  const d = buf.getChannelData(0)
+  let last = 0
+  for (let i = 0; i < len; i++) {
+    const w = Math.random() * 2 - 1
+    last = (last + 0.02 * w) / 1.02
+    d[i] = last * 3.5
+  }
+  const src = a.createBufferSource(); src.buffer = buf; src.loop = true
+  const lp = a.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 420; lp.Q.value = 0.4
+  const g = a.createGain(); g.gain.value = 0
+  src.connect(lp); lp.connect(g); g.connect(a.destination)
+  src.start()
+  ambience = { src, lp, g, theme: '' }
+  setAmbience(themeKey || 'depot')
+}
+function setAmbience(themeKey) {
+  if (!ambience) return
+  const a = audio(); if (!a) return
+  const cfg = themeKey === 'snow'
+    ? { gain: 0.075, freq: 640 }
+    : themeKey === 'town' ? { gain: 0.04, freq: 330 } : { gain: 0.028, freq: 430 }
+  ambience.lp.frequency.setTargetAtTime(cfg.freq, a.currentTime, 0.6)
+  ambience.g.gain.setTargetAtTime(cfg.gain, a.currentTime, 0.7)
+  ambience.theme = themeKey
+}
 
 // 距离衰减：falloffStart 内满伤害，之后线性降到 minDmg，falloffEnd 以外不再降低
 function damageAt(distM, isHead) {
@@ -381,6 +450,22 @@ function hitmarker(isKill) {
   el.classList.add('hit')
   if (isKill) el.classList.add('kill')
   setTimeout(() => { el.classList.remove('hit'); el.classList.remove('kill') }, 220)
+}
+
+let dmgArcTimer = null
+function showDmgDir(px, pz) {
+  if (!me) return
+  const dx = px - me.pos.x, dz = pz - me.pos.z
+  // 相机朝向：前方 (-sin yaw, -cos yaw)，右方 (cos yaw, -sin yaw)
+  const fwd = dx * (-Math.sin(yaw)) + dz * (-Math.cos(yaw))
+  const right = dx * Math.cos(yaw) + dz * (-Math.sin(yaw))
+  const ang = Math.atan2(right, fwd)
+  const el = document.getElementById('dmgArc')
+  if (!el) return
+  el.style.transform = 'rotate(' + ang + 'rad)'
+  el.style.opacity = '1'
+  clearTimeout(dmgArcTimer)
+  dmgArcTimer = setTimeout(() => { el.style.opacity = '0' }, 950)
 }
 
 function feed(html) {
@@ -499,6 +584,7 @@ function applyTheme(key) {
   scene.background.set(t.bg)
   renderer.toneMappingExposure = t.exposure
   buildEnvironment(t)
+  if (ambience) setAmbience(key)
 }
 
 function buildEnvironment(theme) {
@@ -871,6 +957,18 @@ function buildTextures() {
   bg.addColorStop(0, 'rgba(0,0,0,0.75)'); bg.addColorStop(0.55, 'rgba(0,0,0,0.45)'); bg.addColorStop(1, 'rgba(0,0,0,0)')
   bx.fillStyle = bg; bx.fillRect(0, 0, 64, 64)
   TEX.blob = canvasTex(bc)
+  // 弹孔：中心黑、粗糙边、放射裂纹
+  const hc = mkCanvas(64, 64), hx = hc.getContext('2d')
+  const hg = hx.createRadialGradient(32, 32, 2, 32, 32, 22)
+  hg.addColorStop(0, 'rgba(8,7,6,0.98)'); hg.addColorStop(0.45, 'rgba(20,17,14,0.9)'); hg.addColorStop(0.8, 'rgba(60,52,42,0.45)'); hg.addColorStop(1, 'rgba(80,70,58,0)')
+  hx.fillStyle = hg; hx.beginPath(); hx.arc(32, 32, 22, 0, 6.283); hx.fill()
+  hx.strokeStyle = 'rgba(25,22,18,0.8)'
+  for (let i = 0; i < 9; i++) {
+    const a = Math.random() * 6.283, r1 = 6 + Math.random() * 4, r2 = 15 + Math.random() * 12
+    hx.lineWidth = 0.8 + Math.random() * 1.2
+    hx.beginPath(); hx.moveTo(32 + Math.cos(a) * r1, 32 + Math.sin(a) * r1); hx.lineTo(32 + Math.cos(a) * r2, 32 + Math.sin(a) * r2); hx.stroke()
+  }
+  TEX.hole = canvasTex(hc)
   TEX.concrete = canvasTex(concreteCanvas())
   TEX.ground = canvasTex(groundCanvas())
   TEX.brick = canvasTex(brickCanvas())
@@ -1397,6 +1495,7 @@ function switchMap(mapId) {
   scene.add(MAP_ROOT)
   colliders.length = 0
   wallMeshes.length = 0
+  clearBulletHoles()
   ARENA.w = m.w; ARENA.d = m.d
   applyTheme(m.theme)
   m.build()
@@ -2028,76 +2127,130 @@ function makeAvatar(accentColor) {
 
 /* ============ 第一人称枪模型（挂在相机上）============ */
 let vmGun = null, vmFlash = null, vmKick = 0, vmBob = 0, vmStockParts = []
+let vmGuns = {}, vmMags = {}, vmMuzzles = {}, vmSwitchT = 0, vmSprintAmt = 0, vmScopeOn = false
 
 function buildViewModel() {
   vmGun = new THREE.Group()
+  vmStockParts.length = 0
+  vmMags = { AR: [], SMG: [], DMR: [] }
 
-  // 枪械材质（PBR 金属 + 聚合物）
   const gunMetal = new THREE.MeshStandardMaterial({ color: 0x23262b, roughness: 0.42, metalness: 0.85 })
-  const plateMetal = new THREE.MeshStandardMaterial({ color: 0x3b4046, roughness: 0.5, metalness: 0.75 })
-  const polymer = new THREE.MeshStandardMaterial({ color: 0x191b1e, roughness: 0.82, metalness: 0.05 })
+  const plateMetal = new THREE.MeshStandardMaterial({ color: 0x353a40, roughness: 0.5, metalness: 0.75 })
+  const polymer = new THREE.MeshStandardMaterial({ color: 0x17191c, roughness: 0.8, metalness: 0.05 })
+  const odPoly = new THREE.MeshStandardMaterial({ color: 0x41463a, roughness: 0.86, metalness: 0.03 })
   const tanPoly = new THREE.MeshStandardMaterial({ color: 0x5e5544, roughness: 0.88, metalness: 0.04 })
-  const glove = new THREE.MeshStandardMaterial({ color: 0x2a2925, roughness: 0.92, metalness: 0.02 })
-  const sleeve = new THREE.MeshStandardMaterial({ color: 0x3a4030, roughness: 0.96, metalness: 0.0 })
+  const glove = new THREE.MeshStandardMaterial({ color: 0x24231f, roughness: 0.92, metalness: 0.02 })
+  const sleeve = new THREE.MeshStandardMaterial({ color: 0x454a3a, roughness: 0.96, metalness: 0.0 })
   const dotMat = new THREE.MeshBasicMaterial({ color: 0xff3b30, depthTest: false })
   const glassMat = new THREE.MeshBasicMaterial({ color: 0x6fa8c8, transparent: true, opacity: 0.16, depthWrite: false })
+  const lensMat2 = new THREE.MeshStandardMaterial({ color: 0x101a22, roughness: 0.15, metalness: 0.5 })
 
-  const add = (geo, mat, x, y, z, rx, ry, rz) => {
+  const B = (w, h, d) => new THREE.BoxGeometry(w, h, d)
+  const C = (r1, r2, h, seg) => new THREE.CylinderGeometry(r1, r2, h, seg || 10)
+  const mk = (group) => (geo, mat, x, y, z, rx, ry, rz) => {
     const m = new THREE.Mesh(geo, mat)
     m.position.set(x, y, z)
     if (rx) m.rotation.x = rx
     if (ry) m.rotation.y = ry
     if (rz) m.rotation.z = rz
-    vmGun.add(m)
+    group.add(m)
     return m
   }
-  const B = (w, h, d) => new THREE.BoxGeometry(w, h, d)
-  const C = (r1, r2, h, seg) => new THREE.CylinderGeometry(r1, r2, h, seg || 10)
+  const redDot = (a, scale) => {
+    const k = scale || 1
+    a(RB(0.05 * k, 0.022, 0.09, 0.012), gunMetal, 0, -0.026, -0.17)
+    a(B(0.008, 0.052, 0.032), gunMetal, -0.026 * k, 0.006, -0.17)
+    a(B(0.008, 0.052, 0.032), gunMetal, 0.026 * k, 0.006, -0.17)
+    a(B(0.06 * k, 0.008, 0.032), gunMetal, 0, 0.034, -0.17)
+    a(B(0.044, 0.038, 0.002), glassMat, 0, 0.004, -0.17)
+    const dot = a(SphG(0.0028, 8, 6), dotMat, 0, 0.004, -0.166)
+    dot.renderOrder = 999
+  }
 
-  // 机匣：上 / 下
-  add(B(0.07, 0.075, 0.30), gunMetal, 0, -0.075, -0.10)
-  add(B(0.065, 0.07, 0.26), plateMetal, 0, -0.145, -0.06)
-  // 抛壳口 + 拉机柄
-  add(B(0.002, 0.028, 0.06), polymer, 0.036, -0.07, -0.08)
-  add(B(0.062, 0.018, 0.03), gunMetal, 0, -0.055, 0.035)
-  // 护木（沙色聚合物）+ 顶部导轨齿
-  add(B(0.062, 0.07, 0.34), tanPoly, 0, -0.07, -0.42)
-  for (let i = 0; i < 7; i++) add(B(0.045, 0.012, 0.022), gunMetal, 0, -0.028, -0.27 - i * 0.05)
-  // 枪管 + 枪口制退器
-  add(C(0.011, 0.011, 0.26, 10), gunMetal, 0, -0.065, -0.70, Math.PI / 2)
-  add(C(0.022, 0.02, 0.085, 12), gunMetal, 0, -0.065, -0.85, Math.PI / 2)
-  // 枪托（机瞄时隐藏，避免枪托贴脸挡视野）
-  vmStockParts.push(add(B(0.055, 0.095, 0.22), polymer, 0, -0.10, 0.16))
-  vmStockParts.push(add(B(0.05, 0.028, 0.18), tanPoly, 0, -0.045, 0.15))
-  vmStockParts.push(add(B(0.065, 0.115, 0.028), polymer, 0, -0.092, 0.278))
-  // 握把
-  add(B(0.045, 0.125, 0.06), polymer, 0, -0.20, -0.02, 0.35)
-  add(B(0.035, 0.008, 0.085), gunMetal, 0, -0.182, -0.058)
-  // 弹匣（略微前倾）
-  add(B(0.042, 0.20, 0.08), polymer, 0, -0.265, -0.11, 0.12)
-  add(B(0.046, 0.03, 0.085), tanPoly, 0, -0.36, -0.10, 0.12)
-  // 红点瞄具：底座 + 两侧立柱 + 顶梁 + 镜片 + 红点
-  add(B(0.05, 0.022, 0.09), gunMetal, 0, -0.026, -0.17)
-  add(B(0.008, 0.052, 0.032), gunMetal, -0.026, 0.006, -0.17)
-  add(B(0.008, 0.052, 0.032), gunMetal, 0.026, 0.006, -0.17)
-  add(B(0.06, 0.008, 0.032), gunMetal, 0, 0.034, -0.17)
-  add(B(0.044, 0.038, 0.002), glassMat, 0, 0.004, -0.17)
-  const dot = add(new THREE.SphereGeometry(0.0028, 8, 6), dotMat, 0, 0.004, -0.166)
-  dot.renderOrder = 999
-  // 前准星
-  add(B(0.01, 0.032, 0.01), gunMetal, 0, -0.026, -0.585)
-  // 双手（手套 + 前臂）
-  add(B(0.08, 0.09, 0.095), glove, 0.012, -0.19, -0.02, 0.3)
-  add(B(0.072, 0.072, 0.24), sleeve, 0.06, -0.25, 0.11, 0.55)
-  add(B(0.085, 0.072, 0.105), glove, -0.004, -0.105, -0.43)
-  add(B(0.072, 0.072, 0.28), sleeve, -0.07, -0.175, -0.30, 0.5, 0, 0.55)
+  // ================= AR：卡宾枪（红点） =================
+  const gAR = new THREE.Group(); vmGun.add(gAR)
+  const aAR = mk(gAR)
+  aAR(RB(0.07, 0.075, 0.30, 0.015), gunMetal, 0, -0.075, -0.10)
+  aAR(RB(0.065, 0.07, 0.26, 0.015), plateMetal, 0, -0.145, -0.06)
+  aAR(B(0.002, 0.028, 0.06), polymer, 0.036, -0.07, -0.08)
+  aAR(B(0.062, 0.018, 0.03), gunMetal, 0, -0.055, 0.035)
+  aAR(RB(0.062, 0.07, 0.34, 0.015), tanPoly, 0, -0.07, -0.42)
+  for (let i = 0; i < 7; i++) aAR(B(0.045, 0.012, 0.022), gunMetal, 0, -0.028, -0.27 - i * 0.05)
+  aAR(C(0.011, 0.011, 0.26, 10), gunMetal, 0, -0.065, -0.70, Math.PI / 2)
+  aAR(C(0.022, 0.02, 0.085, 12), gunMetal, 0, -0.065, -0.85, Math.PI / 2)
+  vmStockParts.push(aAR(RB(0.055, 0.095, 0.22, 0.02), polymer, 0, -0.10, 0.16))
+  vmStockParts.push(aAR(RB(0.05, 0.028, 0.18, 0.012), tanPoly, 0, -0.045, 0.15))
+  vmStockParts.push(aAR(RB(0.065, 0.115, 0.028, 0.012), polymer, 0, -0.092, 0.278))
+  aAR(RB(0.045, 0.125, 0.06, 0.015), polymer, 0, -0.20, -0.02, 0.35)
+  aAR(B(0.035, 0.008, 0.085), gunMetal, 0, -0.182, -0.058)
+  const magAR = aAR(RB(0.042, 0.20, 0.08, 0.012), polymer, 0, -0.265, -0.11, 0.12)
+  const magARp = aAR(B(0.046, 0.03, 0.085), tanPoly, 0, -0.36, -0.10, 0.12)
+  magAR.userData.baseY = -0.265; magARp.userData.baseY = -0.36
+  vmMags.AR.push(magAR, magARp)
+  redDot(aAR)
+  aAR(B(0.01, 0.032, 0.01), gunMetal, 0, -0.026, -0.585)
+  aAR(B(0.08, 0.09, 0.095), glove, 0.012, -0.19, -0.02, 0.3)
+  aAR(B(0.072, 0.072, 0.24), sleeve, 0.06, -0.25, 0.11, 0.55)
+  aAR(B(0.085, 0.072, 0.105), glove, -0.004, -0.105, -0.43)
+  aAR(B(0.072, 0.072, 0.28), sleeve, -0.07, -0.175, -0.30, 0.5, 0, 0.55)
 
-  // 枪口火焰（默认隐藏）
+  // ================= SMG：紧凑冲锋枪 =================
+  const gSMG = new THREE.Group(); vmGun.add(gSMG)
+  const aSMG = mk(gSMG)
+  aSMG(RB(0.068, 0.09, 0.27, 0.02), plateMetal, 0, -0.085, -0.08)
+  aSMG(RB(0.062, 0.072, 0.10, 0.02), polymer, 0, -0.09, 0.07)
+  aSMG(RB(0.052, 0.062, 0.17, 0.015), tanPoly, 0, -0.07, -0.27)
+  aSMG(C(0.012, 0.012, 0.11, 10), gunMetal, 0, -0.065, -0.385, Math.PI / 2)
+  aSMG(C(0.02, 0.018, 0.05, 10), gunMetal, 0, -0.065, -0.46, Math.PI / 2)
+  const magSMG = aSMG(RB(0.036, 0.23, 0.065, 0.015), polymer, 0, -0.215, -0.10, 0.05)
+  magSMG.userData.baseY = -0.215
+  vmMags.SMG.push(magSMG)
+  aSMG(RB(0.045, 0.12, 0.06, 0.015), polymer, 0, -0.19, -0.01, 0.32)
+  vmStockParts.push(aSMG(RB(0.045, 0.075, 0.14, 0.02), polymer, 0, -0.10, 0.15))
+  redDot(aSMG, 0.92)
+  aSMG(B(0.08, 0.09, 0.095), glove, 0.012, -0.19, -0.02, 0.3)
+  aSMG(B(0.072, 0.072, 0.23), sleeve, 0.06, -0.25, 0.11, 0.55)
+  aSMG(B(0.085, 0.072, 0.105), glove, -0.004, -0.098, -0.27)
+  aSMG(B(0.072, 0.072, 0.26), sleeve, -0.07, -0.16, -0.17, 0.5, 0, 0.55)
+
+  // ================= DMR：精确射手步枪（大瞄准镜） =================
+  const gDMR = new THREE.Group(); vmGun.add(gDMR)
+  const aDMR = mk(gDMR)
+  aDMR(RB(0.066, 0.086, 0.44, 0.018), gunMetal, 0, -0.075, -0.14)
+  aDMR(RB(0.06, 0.068, 0.34, 0.018), odPoly, 0, -0.07, -0.48)
+  for (let i = 0; i < 8; i++) aDMR(B(0.042, 0.01, 0.022), gunMetal, 0, -0.028, -0.34 - i * 0.045)
+  aDMR(C(0.013, 0.013, 0.36, 10), gunMetal, 0, -0.065, -0.82, Math.PI / 2)
+  aDMR(C(0.024, 0.021, 0.10, 12), gunMetal, 0, -0.065, -1.02, Math.PI / 2)
+  vmStockParts.push(aDMR(RB(0.055, 0.10, 0.26, 0.025), odPoly, 0, -0.10, 0.19))
+  vmStockParts.push(aDMR(RB(0.05, 0.03, 0.20, 0.012), odPoly, 0, -0.035, 0.17))
+  aDMR(RB(0.045, 0.12, 0.06, 0.015), polymer, 0, -0.20, -0.04, 0.34)
+  const magDMR = aDMR(RB(0.04, 0.17, 0.08, 0.015), polymer, 0, -0.235, -0.16, 0.1)
+  magDMR.userData.baseY = -0.235
+  vmMags.DMR.push(magDMR)
+  // 瞄准镜筒 + 物镜 + 目镜 + 镜片 + 调节塔 + 镜环
+  aDMR(C(0.03, 0.03, 0.34, 14), polymer, 0, 0.04, -0.20, Math.PI / 2)
+  aDMR(C(0.04, 0.036, 0.07, 14), gunMetal, 0, 0.04, -0.385, Math.PI / 2)
+  aDMR(C(0.036, 0.032, 0.06, 14), gunMetal, 0, 0.04, -0.015, Math.PI / 2)
+  aDMR(C(0.034, 0.034, 0.006, 14), lensMat2, 0, 0.04, -0.423, Math.PI / 2)
+  aDMR(B(0.03, 0.05, 0.03), gunMetal, 0, 0.085, -0.2)
+  aDMR(B(0.05, 0.02, 0.06), gunMetal, 0, 0.0, -0.08)
+  aDMR(B(0.05, 0.02, 0.06), gunMetal, 0, 0.0, -0.30)
+  aDMR(C(0.01, 0.01, 0.06, 8), gunMetal, 0.055, 0.02, -0.06)
+  aDMR(C(0.008, 0.008, 0.24, 6), gunMetal, -0.035, -0.105, -0.5, Math.PI / 2)
+  aDMR(C(0.008, 0.008, 0.24, 6), gunMetal, 0.035, -0.105, -0.5, Math.PI / 2)
+  aDMR(B(0.08, 0.09, 0.095), glove, 0.012, -0.19, -0.03, 0.3)
+  aDMR(B(0.072, 0.072, 0.22), sleeve, 0.06, -0.25, 0.11, 0.55)
+  aDMR(B(0.085, 0.072, 0.105), glove, -0.004, -0.10, -0.40)
+  aDMR(B(0.072, 0.072, 0.26), sleeve, -0.07, -0.17, -0.27, 0.5, 0, 0.55)
+
+  vmGuns = { AR: gAR, SMG: gSMG, DMR: gDMR }
+  vmMuzzles = { AR: { y: -0.065, z: -0.93 }, SMG: { y: -0.065, z: -0.50 }, DMR: { y: -0.065, z: -1.08 } }
+
+  // 枪口火焰（常驻根组，开火时按当前枪位置摆放）
   vmFlash = new THREE.Mesh(
     new THREE.PlaneGeometry(0.26, 0.26),
     new THREE.MeshBasicMaterial({ color: 0xffc56a, transparent: true, opacity: 0, depthWrite: false, depthTest: false })
   )
-  vmFlash.position.set(0, -0.065, -0.93)
   vmFlash.renderOrder = 998
   vmGun.add(vmFlash)
 
@@ -2107,6 +2260,14 @@ function buildViewModel() {
   scene.add(camera)          // 相机加进场景才会渲染它的子物体
   muzzleLight = new THREE.PointLight(0xffb060, 0, 14, 2)
   scene.add(muzzleLight)
+  setViewModelWeapon(WEAPON.name)
+}
+
+function setViewModelWeapon(name) {
+  const key = name === 'SMG' ? 'SMG' : name === 'DMR' ? 'DMR' : 'AR'
+  for (const k in vmGuns) vmGuns[k].visible = (k === key)
+  const mz = vmMuzzles[key] || vmMuzzles.AR
+  if (vmFlash) vmFlash.position.set(0, mz.y, mz.z)
 }
 
 let ads = false
@@ -2115,10 +2276,21 @@ const VM_ADS = { x: 0.0, y: -0.004, z: -0.46 }
 
 function updateViewModel(dt) {
   if (!vmGun) return
-  // 机瞄：视角拉近 + 枪居中
-  const targetFov = ads ? 50 : 72
+  const wname = WEAPON.name
+  const wantScope = ads && wname === 'DMR'
+  // 开镜遮罩（DMR 狙击镜视野）
+  if (vmScopeOn !== wantScope) {
+    vmScopeOn = wantScope
+    const sc = document.getElementById('scope')
+    if (sc) sc.style.display = wantScope ? 'block' : 'none'
+    const cr = document.getElementById('cross')
+    if (cr) cr.style.display = wantScope ? 'none' : ''
+    if (vmGun) vmGun.visible = !wantScope
+  }
+  // 机瞄/开镜：视野拉近
+  const targetFov = ads ? (wname === 'DMR' ? 30 : wname === 'SMG' ? 54 : 50) : 72
   if (Math.abs(camera.fov - targetFov) > 0.05) {
-    camera.fov += (targetFov - camera.fov) * Math.min(1, dt * 14)
+    camera.fov += (targetFov - camera.fov) * Math.min(1, dt * (wantScope ? 18 : 14))
     camera.updateProjectionMatrix()
   }
   for (const m of vmStockParts) m.visible = !ads
@@ -2133,6 +2305,16 @@ function updateViewModel(dt) {
   const kick = Math.sin(vmKick * Math.PI) * (ads ? 0.035 : 0.05)
   pz += kick
   let rx = kick * 1.4
+  let rz = 0
+
+  // 冲刺：放低枪口（按 Shift + W）
+  const sprinting = me && me.onGround && !ads && !me.reloading && (keys.ShiftLeft || keys.ShiftRight) && (keys.KeyW) && me.alive
+  vmSprintAmt += ((sprinting ? 1 : 0) - vmSprintAmt) * Math.min(1, dt * 8)
+  if (vmSprintAmt > 0.01) {
+    py -= 0.055 * vmSprintAmt
+    rx += 0.24 * vmSprintAmt
+    rz += 0.26 * vmSprintAmt
+  }
 
   // 走动晃动
   if (me && me.onGround && (keys.KeyW || keys.KeyS || keys.KeyA || keys.KeyD)) {
@@ -2144,11 +2326,28 @@ function updateViewModel(dt) {
     vmBob = 0
   }
 
-  // 换弹：枪往左下压一点
-  let rz = 0
+  // 换弹：压枪 + 侧倾 + 弹匣下坠/上推
+  let magDrop = 0
   if (me && me.reloading) {
-    const p = Math.min(1, (me.reloadAt - now()) / 600)
-    py -= 0.07; rz = 0.35; rx += 0.25
+    const total = WEAPON.reloadMs || RELOAD_MS
+    const p = clamp(1 - (me.reloadAt - now()) / total, 0, 1)
+    const dip = Math.sin(Math.min(1, p * 1.15) * Math.PI)
+    py -= 0.065 * dip
+    rz += 0.32 * dip
+    rx += 0.22 * dip
+    if (p > 0.18 && p < 0.5) magDrop = (p - 0.18) / 0.32 * 0.22
+    else if (p >= 0.5 && p < 0.72) magDrop = (1 - (p - 0.5) / 0.22) * 0.22
+  }
+  const mags = vmMags[wname === 'SMG' ? 'SMG' : wname === 'DMR' ? 'DMR' : 'AR'] || []
+  for (const mm of mags) mm.position.y = (mm.userData.baseY || 0) - magDrop
+
+  // 切枪：收枪→举枪
+  vmSwitchT = Math.max(0, vmSwitchT - dt * 4.2)
+  if (vmSwitchT > 0) {
+    const s = vmSwitchT * vmSwitchT
+    py -= 0.24 * s
+    rx += 0.55 * s
+    rz += 0.25 * s
   }
 
   vmGun.position.set(px, py, pz)
@@ -2166,8 +2365,10 @@ function flashMuzzle() {
   vmFlash.rotation.z = Math.random() * Math.PI
   vmKick = 1
   if (muzzleLight && vmGun) {
+    const mz = vmMuzzles[WEAPON.name === 'SMG' ? 'SMG' : WEAPON.name === 'DMR' ? 'DMR' : 'AR'] || vmMuzzles.AR
     vmGun.updateWorldMatrix(true, false)
-    const p = new THREE.Vector3(0, -0.065, -0.93).applyMatrix4(vmGun.matrixWorld)
+    // 用枪身矩阵变换枪口局部坐标（vmFlash 在根组，需按当前枪位置）
+    const p = new THREE.Vector3(0, mz.y, mz.z).applyMatrix4(vmGun.matrixWorld)
     muzzleLight.position.copy(p)
     muzzleLight.intensity = 7
   }
@@ -2187,7 +2388,7 @@ function bindInput() {
   addEventListener('keyup', e => { keys[e.code] = false })
   addEventListener('mousemove', e => {
     if (!locked) return
-    const sens = ads ? 0.0014 : 0.0022
+    const sens = ads ? (WEAPON.name === 'DMR' ? 0.0009 : 0.0014) : 0.0022
     yaw -= e.movementX * sens
     pitch -= e.movementY * sens
     pitch = clamp(pitch, -Math.PI / 2 + .05, Math.PI / 2 - .05)
@@ -2296,12 +2497,15 @@ function switchWeapon(id) {
   if (!me || me.reloading) return
   const w = WEAPONS[id]
   if (!w || w === WEAPON) return
+  if (ads) ads = false
   WEAPON = w
   me.ammo = w.mag
   me.reloading = false
   $('#ammo').textContent = me.ammo + ' / ∞'
   updateWeaponHud()
-  sfxReload()
+  setViewModelWeapon(w.name)
+  vmSwitchT = 1
+  sfxSwitch()
   feed(`<span style="color:#58a6ff">切换 ${w.name}</span>`)
 }
 
@@ -2318,7 +2522,7 @@ function startReload() {
   me.reloadAt = now() + (WEAPON.reloadMs || RELOAD_MS)
   $('#ammo').textContent = '换弹中…'
   feed('<span style="color:#8b949e">换弹中…</span>')
-  sfxReload()
+  sfxReload(WEAPON.reloadMs || RELOAD_MS)
 }
 
 function tickReload() {
@@ -2433,7 +2637,7 @@ function tryFire() {
 
   // 射线：从眼睛沿视线方向，附加随机散布（连发时逐渐扩散）
   const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion)
-  const spread = WEAPON.spread * (1 + Math.min(me.spray, 6) * 0.5) * (ads ? 0.45 : 1)
+  const spread = WEAPON.spread * (1 + Math.min(me.spray, 6) * 0.5) * (ads ? (WEAPON.name === 'DMR' ? 0.22 : 0.45) : 1)
   dir.x += (Math.random() - 0.5) * spread
   dir.y += (Math.random() - 0.5) * spread
   dir.normalize()
@@ -2481,10 +2685,20 @@ function tryFire() {
       return
     }
   }
-  // 打空：墙上扬尘/火花，空旷处一条曳光
+  // 打空：墙上弹孔 + 扬尘/火花，空旷处一条曳光
   if (wallHits.length && wallHits[0].distance < 80) {
     spawnTracer(muzzle, wallHits[0].point)
     spark(wallHits[0].point)
+    try {
+      const wh = wallHits[0]
+      let n
+      if (wh.face) {
+        n = wh.face.normal.clone().applyMatrix3(new THREE.Matrix3().getNormalMatrix(wh.object.matrixWorld)).normalize()
+      } else {
+        n = dir.clone().negate()
+      }
+      addBulletHole(wh.point, n)
+    } catch (e) { /* 忽略法线异常 */ }
   } else {
     spawnTracer(muzzle, origin.clone().addScaledVector(dir, Math.min(WEAPON.range, 70)))
   }
@@ -2499,7 +2713,9 @@ function collectWalls() {
   })
 }
 
-/* ============ 特效：曳光弹 / 血雾 / 扬尘 / 枪口闪光 ============ */
+/* ============ 特效：曳光弹 / 血雾 / 扬尘 / 枪口闪光 / 弹孔 ============ */
+const holes = []
+let holeMat = null
 const fxList = []
 const tracerList = []
 let fxGeo = null
@@ -2561,6 +2777,25 @@ function spark(point) {
   // 命中墙面：火花 + 灰尘
   spawnFxParticles(point, { n: 5, color: 0xffd27a, speed: 3.2, life: 0.25, gravity: 10 })
   spawnFxParticles(point, { n: 4, color: 0xa89a86, speed: 1.1, life: 0.55, gravity: 1 })
+}
+
+function addBulletHole(point, normal) {
+  if (!holeMat) {
+    holeMat = new THREE.MeshBasicMaterial({ map: TEX.hole, transparent: true, opacity: 0.95, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 })
+  }
+  const m = new THREE.Mesh(PlaneG(0.15, 0.15), holeMat)
+  m.position.copy(point).addScaledVector(normal, 0.012)
+  m.lookAt(point.clone().add(normal))
+  m.rotateZ(Math.random() * Math.PI * 2)
+  m.renderOrder = 2
+  scene.add(m)
+  holes.push(m)
+  if (holes.length > 70) { const old = holes.shift(); scene.remove(old) }
+}
+
+function clearBulletHoles() {
+  for (const h of holes) scene.remove(h)
+  holes.length = 0
 }
 
 /* ============ P2P ============ */
@@ -2643,6 +2878,12 @@ async function startRoom(code, isCreator) {
       // 我被打中：以对方算出的伤害为准（伤害本身已包含距离衰减）
       me.hp -= data.d
       updateHp()
+      // 受击方向指示（优先用攻击者坐标，其次本地玩家表）
+      if (typeof data.px === 'number' && typeof data.pz === 'number') showDmgDir(data.px, data.pz)
+      else {
+        const atk = players.get(peerId)
+        if (atk) showDmgDir(atk.mesh.position.x, atk.mesh.position.z)
+      }
       $('#hurt').style.opacity = '1'
       sfxHurt()
       shake = Math.max(shake, 1.2)
@@ -2825,7 +3066,7 @@ function hitRemote(victimPid, dmg, isHead, dist) {
   p.hitT = 1
 
   // 通知对方：伤害 + 攻击者 id（受害者死亡时据此把击杀记到攻击者名下）
-  netSend.hit?.({ v: p.userId, d: dmg, h: isHead ? 1 : 0, m: Math.round(d), a: selfInfo.userId }).catch(() => {})
+  netSend.hit?.({ v: p.userId, d: dmg, h: isHead ? 1 : 0, m: Math.round(d), a: selfInfo.userId, px: me.pos.x, pz: me.pos.z }).catch(() => {})
 
   const tag = isHead ? '<span class="ok">爆头</span>' : '命中'
   if (p.hp <= 0) {
@@ -2938,6 +3179,7 @@ function beginRound(dur) {
   countedDeaths.clear()
   targetHits = 0
   resetTargets()
+  startAmbience(currentMapId)
   updateHud(); updateHp()
   $('#menu').style.display = 'none'
   $('#dead').style.display = 'none'
@@ -3020,6 +3262,19 @@ function loop() {
   const wasAir = !me.onGround
   const yBefore = me.pos.y
   movePlayer(dt)
+  // 自己脚步声（按移动距离触发，冲刺更重更快）
+  if (me && me.alive && me.onGround) {
+    if (typeof me._stepX === 'number') {
+      const dd = Math.hypot(me.pos.x - me._stepX, me.pos.z - me._stepZ)
+      me._stepAcc = (me._stepAcc || 0) + dd
+      const sprinting2 = keys.ShiftLeft || keys.ShiftRight
+      if (me._stepAcc > (sprinting2 ? 2.3 : 1.8)) {
+        me._stepAcc = 0
+        sfxStep(sprinting2 ? 0.85 : 0.55, 0)
+      }
+    }
+    me._stepX = me.pos.x; me._stepZ = me.pos.z
+  } else if (me) { me._stepX = undefined; me._stepAcc = 0 }
   tickReload()
   tickTargets()
   updateViewModel(dt)
@@ -3058,6 +3313,16 @@ function loop() {
     const walkTarget = p.alive ? clamp(spd / 6, 0, 1.3) : 0
     p.walkAmt = (p.walkAmt || 0) + (walkTarget - (p.walkAmt || 0)) * Math.min(1, dt * 8)
     if (p.alive) p.walkPhase = (p.walkPhase || 0) + dt * (3.6 + spd * 1.6)
+
+    // 远端脚步声：按移动距离触发，带方向/距离衰减
+    if (p.alive && p.mesh.position.y < 0.15) {
+      p.stepAcc = (p.stepAcc || 0) + Math.hypot(mvx, mvz)
+      const stride = spd > 7.2 ? 2.2 : 1.7
+      if (p.stepAcc > stride) {
+        p.stepAcc = 0
+        sfxStepAt(p.mesh.position.x, p.mesh.position.z, spd > 7.2)
+      }
+    } else p.stepAcc = 0
 
     const ud = p.mesh.userData
     const amt = p.walkAmt || 0
@@ -3337,6 +3602,9 @@ window.__game = {
   get ads() { return ads },
   getFov() { return camera ? camera.fov : 0 },
   get currentMap() { return currentMapId },
+  get fx() { return { fx: fxList.length, tracers: tracerList.length, holes: holes.length } },
+  showDmgDir,
+  get vmState() { return { active: Object.keys(vmGuns).filter(k => vmGuns[k].visible), scope: vmScopeOn, sprint: Math.round(vmSprintAmt * 100) / 100 } },
   get maps() { return Object.keys(MAPS) },
   switchMap,
   get arena() { return { w: ARENA.w, d: ARENA.d } },
