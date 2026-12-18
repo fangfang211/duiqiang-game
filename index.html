@@ -76,10 +76,16 @@
   #hurt{position:absolute;inset:0;background:radial-gradient(circle,transparent 45%,rgba(248,81,73,.55) 100%);
     opacity:0;transition:opacity .18s}
   /* 死亡遮罩 */
-  #dead{position:absolute;inset:0;background:rgba(13,17,23,.82);display:none;
-    align-items:center;justify-content:center;flex-direction:column;gap:10px}
-  #dead h2{font-size:26px;color:#f85149;font-weight:700}
-  #dead .sub{color:#8b949e}
+  #dead{position:absolute;inset:0;background:rgba(10,13,17,.74);display:none;
+    align-items:center;justify-content:center;flex-direction:column;gap:10px;z-index:40}
+  #dead h2{font-size:40px;color:#ff5a4a;font-weight:900;letter-spacing:2px;text-shadow:0 0 26px rgba(255,60,40,.65),0 3px 14px #000;animation:deadPop .32s ease-out}
+  #deadSub{font-size:19px;color:#ffb347;font-weight:700;letter-spacing:1px}
+  #dead .sub{color:#a6b0ba;font-size:15px}
+  @keyframes deadPop{0%{transform:scale(1.45);opacity:0}60%{transform:scale(.96);opacity:1}100%{transform:scale(1)}}
+  #killBanner{position:absolute;left:50%;top:33%;transform:translate(-50%,-50%) scale(.86);opacity:0;pointer-events:none;text-align:center;white-space:nowrap;z-index:35;transition:opacity .16s ease-out,transform .16s ease-out}
+  #killBanner.show{opacity:1;transform:translate(-50%,-50%) scale(1)}
+  #kbMain{font-size:40px;font-weight:900;letter-spacing:2px;color:#ffd166;text-shadow:0 0 30px rgba(255,150,40,.85),0 3px 14px #000}
+  #kbSub{font-size:17px;margin-top:6px;color:#f0e6d2;font-weight:600;letter-spacing:2px;text-shadow:0 2px 10px #000}
   /* 大厅/开局面板 */
   #menu{position:fixed;inset:0;background:#0d1117;display:flex;flex-direction:column;
     align-items:center;justify-content:center;gap:14px;padding:24px;z-index:20}
@@ -154,7 +160,8 @@
   </div>
   <div id="feed"></div>
   <div id="hurt"></div>
-  <div id="dead"><h2>已阵亡</h2><div class="sub" id="respawnTip">3 秒后重生…</div></div>
+  <div id="killBanner"><div id="kbMain"></div><div id="kbSub"></div></div>
+  <div id="dead"><h2 id="deadTitle">已阵亡</h2><div id="deadSub"></div><div class="sub" id="respawnTip">3 秒后重生…</div></div>
 </div>
 
 <div id="menu">
@@ -466,6 +473,18 @@ function showDmgDir(px, pz) {
   el.style.opacity = '1'
   clearTimeout(dmgArcTimer)
   dmgArcTimer = setTimeout(() => { el.style.opacity = '0' }, 950)
+}
+
+let killBannerTimer = null
+const shortName = id => String(id == null || id === '' ? '?' : id).slice(0, 6)
+function showKillBanner(kind, main, sub) {
+  const el = document.getElementById('killBanner')
+  if (!el) return
+  document.getElementById('kbMain').textContent = main
+  document.getElementById('kbSub').textContent = sub || ''
+  el.className = kind + ' show'
+  clearTimeout(killBannerTimer)
+  killBannerTimer = setTimeout(() => { el.className = kind }, kind === 'death' ? 2300 : 2100)
 }
 
 function feed(html) {
@@ -2376,7 +2395,18 @@ function flashMuzzle() {
 
 /* ============ 输入 ============ */
 function bindInput() {
+  // 拦截会触发浏览器后退的按键/鼠标侧键（对局或指针锁定时）
+  const guardBackKey = e => {
+    const guard = running || locked || roundActive
+    if (!guard) return false
+    if (e.code === 'Backspace' || e.code === 'BrowserBack' || e.code === 'BrowserForward' ||
+        ((e.altKey || e.metaKey) && (e.code === 'ArrowLeft' || e.code === 'ArrowRight' || e.code === 'BracketLeft' || e.code === 'BracketRight'))) {
+      e.preventDefault(); e.stopPropagation(); return true
+    }
+    return false
+  }
   addEventListener('keydown', e => {
+    guardBackKey(e)
     keys[e.code] = true
     if (e.code === 'Escape') doUnlock()
     if (e.code === 'KeyR') startReload()
@@ -2395,13 +2425,17 @@ function bindInput() {
   })
   // 连发：按下开始，松开停止；真正的开火节奏由 loop 按射速控制
   addEventListener('mousedown', e => {
+    // 鼠标侧键（后退/前进）直接吞掉，避免打着打着浏览器后退
+    if (e.button === 3 || e.button === 4) { e.preventDefault(); e.stopPropagation(); return }
     if (e.button === 0) { firing = true; if (locked) tryFire() }
     if (e.button === 2) ads = true
   })
   addEventListener('mouseup', e => {
+    if (e.button === 3 || e.button === 4) { e.preventDefault(); return }
     if (e.button === 0) firing = false
     if (e.button === 2) ads = false
   })
+  addEventListener('auxclick', e => { if (e.button === 3 || e.button === 4) e.preventDefault() })
   addEventListener('contextmenu', e => e.preventDefault())
   // 失焦/解锁时一定要停火，否则会"粘住"
   addEventListener('blur', () => { firing = false; ads = false })
@@ -2413,8 +2447,26 @@ function bindInput() {
   })
 }
 
+// 对局中阻止浏览器后退（鼠标侧键/触控板手势/Alt+← 触发 popstate 时补回历史）
+let historyGuardOn = false
+function armHistoryGuard() {
+  historyGuardOn = true
+  try {
+    if (!(history.state && history.state.dqGuard)) history.pushState({ dqGuard: 1 }, '')
+  } catch (e) {}
+}
+addEventListener('popstate', () => {
+  if (running || roundActive || locked) {
+    try { history.pushState({ dqGuard: 1 }, '') } catch (e) {}
+    feed('<span style="color:#d29922">对局中：已阻止浏览器后退</span>')
+  } else {
+    historyGuardOn = false
+  }
+})
+
 function doLock() {
   const el = $('#c')
+  if (running) armHistoryGuard()
   el.requestPointerLock?.()
 }
 function doUnlock() {
@@ -2876,6 +2928,7 @@ async function startRoom(code, isCreator) {
         return
       }
       // 我被打中：以对方算出的伤害为准（伤害本身已包含距离衰减）
+      me.lastHit = { by: data.a || peerId, h: !!data.h, w: data.w || '' }
       me.hp -= data.d
       updateHp()
       // 受击方向指示（优先用攻击者坐标，其次本地玩家表）
@@ -2907,17 +2960,19 @@ async function startRoom(code, isCreator) {
     countedDeaths.add(did)
     // 让本地镜像的受害者立刻显示为死亡（不等 pos 广播）
     for (const p of players.values()) if (p.userId === data.v) { p.alive = false; p.hp = 0 }
+    const vname = shortName(data.v)
+    const kname = shortName(data.k)
+    const tag = (data.h ? '爆头 · ' : '') + (data.w ? data.w + ' · ' : '')
     if (data.k === selfInfo.userId) {
       me.kills++
       updateHud(); renderBoard()
-      feed(`你 击杀了 <b>${String(data.v || '').slice(0, 6)}</b>`)
+      showKillBanner('kill', '击杀 ' + vname, tag + '击杀 +1')
+      feed(`你 击杀了 <b>${vname}</b>${data.h ? ' <span class="ok">爆头</span>' : ''}`)
       sfxKill(); hitmarker(true)
     } else if (data.v === selfInfo.userId) {
-      // 自己死了：本地 die() 已提示
+      // 自己死了：本地 die() 已给出死亡反馈
     } else {
-      const killer = String(data.k || '').slice(0, 6) || '?'
-      const victim = String(data.v || '').slice(0, 6) || '?'
-      feed(`<span style="color:#8b949e">${killer} 击杀了 ${victim}</span>`)
+      feed(`<span style="color:#8b949e">${kname} 击杀了 ${vname}${data.h ? ' · 爆头' : ''}</span>`)
     }
   })
 
@@ -3066,7 +3121,7 @@ function hitRemote(victimPid, dmg, isHead, dist) {
   p.hitT = 1
 
   // 通知对方：伤害 + 攻击者 id（受害者死亡时据此把击杀记到攻击者名下）
-  netSend.hit?.({ v: p.userId, d: dmg, h: isHead ? 1 : 0, m: Math.round(d), a: selfInfo.userId, px: me.pos.x, pz: me.pos.z }).catch(() => {})
+  netSend.hit?.({ v: p.userId, d: dmg, h: isHead ? 1 : 0, m: Math.round(d), a: selfInfo.userId, px: me.pos.x, pz: me.pos.z, w: WEAPON.name }).catch(() => {})
 
   const tag = isHead ? '<span class="ok">爆头</span>' : '命中'
   if (p.hp <= 0) {
@@ -3092,15 +3147,20 @@ function die(killerId) {
   me.hp = 0
   me.deaths++
   me.deathSeq = (me.deathSeq || 0) + 1
-  // 广播：谁打死了我（计分权威在受害者侧）
+  const hit = me.lastHit || {}
+  const killerName = shortName(killerId || hit.by)
+  const deathBy = (hit.h ? '爆头 · ' : '') + (hit.w ? hit.w : '')
+  // 广播：谁打死了我（计分权威在受害者侧），并带上武器/爆头用于击杀反馈
   if (selfInfo) {
-    netSend.died?.({ k: killerId || null, v: selfInfo.userId, i: selfInfo.userId + ':' + me.deathSeq }).catch(() => {})
+    netSend.died?.({ k: killerId || null, v: selfInfo.userId, i: selfInfo.userId + ':' + me.deathSeq, h: hit.h ? 1 : 0, w: hit.w || '' }).catch(() => {})
   }
   me.ammo = WEAPON.mag
   $('#hpfill').style.width = '0%'
   $('#hpnum').textContent = '0'
   $('#ammo').textContent = WEAPON.mag + ' / ∞'
   doUnlock()
+  $('#deadTitle').textContent = '你被 ' + killerName + ' 击杀'
+  $('#deadSub').textContent = deathBy
   $('#dead').style.display = 'flex'
   let left = RESPAWN_MS / 1000
   $('#respawnTip').textContent = `${left} 秒后重生…`
@@ -3134,6 +3194,7 @@ function respawn() {
   me.invulnUntil = now() + SPAWN_INVULN_MS
   feed('<span style="color:#3fb950">已重生，1.5 秒出生保护</span>')
   $('#dead').style.display = 'none'
+  me.lastHit = null
   updateHp(); updateHud(); doLock()
 }
 
@@ -3176,7 +3237,10 @@ function beginRound(dur) {
   running = true
   roundEndsAt = now() + dur
   me.kills = 0; me.deaths = 0; me.deathSeq = 0; me.hp = HP_MAX; me.alive = true; me.ammo = WEAPON.mag
+  me.lastHit = null
+  const kb = document.getElementById('killBanner'); if (kb) kb.className = ''
   countedDeaths.clear()
+  armHistoryGuard()
   targetHits = 0
   resetTargets()
   startAmbience(currentMapId)
