@@ -8,8 +8,8 @@
   *{margin:0;padding:0;box-sizing:border-box}
   html,body{width:100%;height:100%;overflow:hidden;background:#0d1117;color:#e6edf3;
     font:14px/1.5 -apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
-    user-select:none;-webkit-user-select:none}
-  #c{display:block;width:100%;height:100%}
+    user-select:none;-webkit-user-select:none;overscroll-behavior:none;touch-action:none;-webkit-user-drag:none}
+  #c{display:block;width:100%;height:100%;touch-action:none}
   #scope{position:fixed;inset:0;pointer-events:none;z-index:14;display:none;background:radial-gradient(circle at 50% 50%, rgba(0,0,0,0) 0, rgba(0,0,0,0) 31vmin, rgba(0,0,0,.94) 34.5vmin, #000 37vmin)}
   #scope .sh{position:absolute;left:50%;top:50%;width:66vmin;height:1px;background:rgba(0,0,0,.85);transform:translate(-50%,-50%)}
   #scope .sv{position:absolute;left:50%;top:50%;width:1px;height:66vmin;background:rgba(0,0,0,.85);transform:translate(-50%,-50%)}
@@ -33,6 +33,7 @@
   #timer{font:700 26px/1 ui-monospace,Consolas,monospace;color:#e6edf3;min-width:74px;text-align:center}
   #timer.warn{color:#f85149}
   .scoreline{color:#8b949e;font-size:13px}
+  #lockHint{position:absolute;left:50%;top:62%;transform:translate(-50%,-50%);padding:10px 22px;border-radius:10px;background:rgba(13,17,23,.88);border:1px solid #58a6ff;color:#e6edf3;font-size:16px;font-weight:700;letter-spacing:1px;display:none;z-index:45;pointer-events:none;box-shadow:0 0 26px rgba(0,0,0,.65)}
   /* 受击方向指示 */
   #dmgArc{position:absolute;left:50%;top:50%;width:260px;height:260px;margin:-130px 0 0 -130px;pointer-events:none;opacity:0;transition:opacity .32s ease-out;transform-origin:50% 50%}
   #dmgArc::before{content:'';position:absolute;left:50%;top:18px;width:120px;height:18px;margin-left:-60px;border-radius:50% 50% 0 0/100% 100% 0 0;background:linear-gradient(to top,rgba(255,70,50,.95),rgba(255,70,50,0));box-shadow:0 0 18px rgba(255,60,40,.35)}
@@ -133,7 +134,7 @@
     <div class="row" style="margin-top:8px"><span>武器</span><span id="wname" style="color:#58a6ff;font-weight:700">AR</span></div>
     <div class="row"><span>弹药</span><span id="ammo">30 / ∞</span></div>
     <div class="row" style="margin-top:6px;color:#8b949e;font-size:11px">
-      <span>空格 跳跃</span><span>R 换弹</span>
+      <span>右键/F 开镜</span><span>空格 跳跃</span><span>R 换弹</span>
     </div>
     <div class="row" style="color:#8b949e;font-size:11px">
       <span>1 AR</span><span>2 SMG</span><span>3 DMR</span>
@@ -160,6 +161,7 @@
   </div>
   <div id="feed"></div>
   <div id="hurt"></div>
+  <div id="lockHint">点击画面继续</div>
   <div id="killBanner"><div id="kbMain"></div><div id="kbSub"></div></div>
   <div id="dead"><h2 id="deadTitle">已阵亡</h2><div id="deadSub"></div><div class="sub" id="respawnTip">3 秒后重生…</div></div>
 </div>
@@ -167,6 +169,7 @@
 <div id="menu">
   <h1>对枪 · 90 秒</h1>
   <div class="sub">90 秒一局，结束时击杀数最高者胜。没有房主，所有人平等直连；谁退出都不会让房间散掉。</div>
+  <div class="sub" style="font-size:12px;color:#8b949e">操作：WASD 移动 · 左键 射击 · 右键/F 开镜（点一下开、再点收） · 空格 跳跃 · R 换弹 · 1/2/3 切枪</div>
   <div class="card" id="mapPick">
     <div style="font-size:13px;color:#8b949e;text-align:center">选择地图（房主选好后，加入的人自动同步）</div>
     <div id="mapBtns" style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center"></div>
@@ -2409,6 +2412,7 @@ function bindInput() {
     guardBackKey(e)
     keys[e.code] = true
     if (e.code === 'Escape') doUnlock()
+    if (e.code === 'KeyF' && !e.repeat && locked && running && me && me.alive) { ads = !ads; e.preventDefault() }
     if (e.code === 'KeyR') startReload()
     if (e.code === 'Digit1') switchWeapon('ar')
     if (e.code === 'Digit2') switchWeapon('smg')
@@ -2427,24 +2431,33 @@ function bindInput() {
   addEventListener('mousedown', e => {
     // 鼠标侧键（后退/前进）直接吞掉，避免打着打着浏览器后退
     if (e.button === 3 || e.button === 4) { e.preventDefault(); e.stopPropagation(); return }
+    if (e.button === 1) { e.preventDefault(); return }
     if (e.button === 0) { firing = true; if (locked) tryFire() }
-    if (e.button === 2) ads = true
+    // 右键：点一下开镜、再点一下收镜（不再按住右键拖动，避免浏览器鼠标手势误触发）
+    if (e.button === 2) {
+      e.preventDefault()
+      if (locked && running && me && me.alive) ads = !ads
+    }
   })
   addEventListener('mouseup', e => {
     if (e.button === 3 || e.button === 4) { e.preventDefault(); return }
     if (e.button === 0) firing = false
-    if (e.button === 2) ads = false
   })
   addEventListener('auxclick', e => { if (e.button === 3 || e.button === 4) e.preventDefault() })
   addEventListener('contextmenu', e => e.preventDefault())
+  // 拦截触控板/滚轮/拖拽类浏览器手势
+  addEventListener('wheel', e => { if (running) e.preventDefault() }, { passive: false })
+  addEventListener('dragstart', e => e.preventDefault())
+  for (const evName of ['gesturestart', 'gesturechange', 'gestureend']) addEventListener(evName, e => e.preventDefault())
   // 失焦/解锁时一定要停火，否则会"粘住"
   addEventListener('blur', () => { firing = false; ads = false })
-  document.addEventListener('pointerlockchange', () => { if (!document.pointerLockElement) { firing = false; ads = false } })
-  $('#c').addEventListener('click', () => { if (running && !locked) doLock() })
+  $('#c').addEventListener('click', () => { if (running && !locked && me && me.alive) doLock() })
   document.addEventListener('pointerlockchange', () => {
     locked = document.pointerLockElement === $('#c')
-    if (!locked && running) $('#dead').style.display = 'none'
+    if (!locked) { firing = false; ads = false }
+    updateLockHint()
   })
+  document.addEventListener('pointerlockerror', () => { locked = false; updateLockHint() })
 }
 
 // 对局中阻止浏览器后退（鼠标侧键/触控板手势/Alt+← 触发 popstate 时补回历史）
@@ -2464,10 +2477,20 @@ addEventListener('popstate', () => {
   }
 })
 
+function updateLockHint() {
+  const el = document.getElementById('lockHint')
+  if (!el) return
+  const show = !!(running && !locked && me && me.alive)
+  el.style.display = show ? 'block' : 'none'
+}
 function doLock() {
   const el = $('#c')
   if (running) armHistoryGuard()
-  el.requestPointerLock?.()
+  try {
+    const p = el.requestPointerLock?.()
+    if (p && p.catch) p.catch(() => { updateLockHint() })
+  } catch (e) { updateLockHint() }
+  setTimeout(updateLockHint, 300)
 }
 function doUnlock() {
   // 关键：主动解锁，不依赖用户按 Esc（Esc 有 1.25 秒冷却）
@@ -3162,6 +3185,7 @@ function die(killerId) {
   $('#deadTitle').textContent = '你被 ' + killerName + ' 击杀'
   $('#deadSub').textContent = deathBy
   $('#dead').style.display = 'flex'
+  updateLockHint()
   let left = RESPAWN_MS / 1000
   $('#respawnTip').textContent = `${left} 秒后重生…`
   const iv = setInterval(() => {
@@ -3196,6 +3220,7 @@ function respawn() {
   $('#dead').style.display = 'none'
   me.lastHit = null
   updateHp(); updateHud(); doLock()
+  setTimeout(updateLockHint, 350)
 }
 
 function updateHp() {
@@ -3277,6 +3302,7 @@ function beginRound(dur) {
 
   dlog('开局，' + Math.round(dur / 1000) + ' 秒，' + total + ' 人')
   doLock()
+  setTimeout(updateLockHint, 350)
   loop()
 }
 
@@ -3284,6 +3310,7 @@ function endRound() {
   roundActive = false
   running = false
   doUnlock()
+  updateLockHint()
   const board = [...players.values()].sort((a, b) => b.kills - a.kills)
   const myK = me.kills
   const rank = board.filter(p => p.kills > myK).length + 1
