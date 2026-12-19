@@ -3871,7 +3871,7 @@ function showResults() {
     const rkCls = rank <= 3 ? 'rk' + rank : ''
     return `<tr class="${r.isMe ? 'me' : ''}">
       <td class="${rkCls}">${rank}</td>
-      <td>${escHtml(r.name)}${r.isMe ? '<span class="meTag">你</span>' : ''}</td>
+      <td>${escHtml(r.name)}${r.isMe && r.name !== '你' ? '<span class="meTag">你</span>' : ''}</td>
       <td><b>${r.kills}</b></td>
       <td>${r.deaths}</td>
       <td>${r.headshots}</td>
