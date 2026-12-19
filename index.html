@@ -2334,14 +2334,31 @@ function updateViewModel(dt) {
   }
   for (const m of vmStockParts) m.visible = !ads
   const base = ads ? VM_ADS : VM_HIP
-  const k = Math.min(1, dt * 15)
-  let px = vmGun.position.x + (base.x - vmGun.position.x) * k
-  let py = vmGun.position.y + (base.y - vmGun.position.y) * k
-  let pz = vmGun.position.z + (base.z - vmGun.position.z) * k
 
   // 开火后座
   vmKick = Math.max(0, vmKick - dt * 6)
   const kick = Math.sin(vmKick * Math.PI) * (ads ? 0.035 : 0.05)
+
+  // ===== 机瞄（AR/SMG 红点）：红点必须严格锁定屏幕正中心 =====
+  // 以前开镜时红点会跟着枪模上下左右晃（走动 bob、开火枪模旋转 kick），但子弹始终沿相机中心飞，
+  // 导致"用红点瞄反而打偏，不如不开镜用固定准星"。开镜时枪模固定、只保留沿枪管的纯 z 后坐（不改变投影位置）。
+  if (ads && wname !== 'DMR') {
+    vmSprintAmt += (0 - vmSprintAmt) * Math.min(1, dt * 8)
+    vmBob = 0
+    vmSwitchT = Math.max(0, vmSwitchT - dt * 4.2)
+    // 保险：弹匣复位（换弹会自动退出开镜）
+    const magsAds = vmMags[wname === 'SMG' ? 'SMG' : 'AR'] || []
+    for (const mm of magsAds) mm.position.y = (mm.userData.baseY || 0)
+    vmGun.position.set(base.x, base.y, base.z + kick * 0.5)
+    vmGun.rotation.set(0, 0, 0)
+    if (vmFlash && vmFlash.material.opacity > 0) vmFlash.material.opacity = Math.max(0, vmFlash.material.opacity - dt * 14)
+    return
+  }
+
+  const k = Math.min(1, dt * 15)
+  let px = vmGun.position.x + (base.x - vmGun.position.x) * k
+  let py = vmGun.position.y + (base.y - vmGun.position.y) * k
+  let pz = vmGun.position.z + (base.z - vmGun.position.z) * k
   pz += kick
   let rx = kick * 1.4
   let rz = 0
@@ -2358,7 +2375,7 @@ function updateViewModel(dt) {
   // 走动晃动
   if (me && me.onGround && (keys.KeyW || keys.KeyS || keys.KeyA || keys.KeyD)) {
     vmBob += dt * (keys.ShiftLeft ? 12 : 9)
-    const amp = ads ? 0.003 : 0.008
+    const amp = 0.008
     px += Math.sin(vmBob) * amp
     py += Math.abs(Math.cos(vmBob)) * amp * 0.8
   } else {
@@ -2612,6 +2629,7 @@ function startReload() {
   if (!me || !me.alive || me.reloading) return
   if (me.ammo >= WEAPON.mag) return
   me.reloading = true
+  ads = false                       // 换弹自动退出开镜
   me.reloadAt = now() + (WEAPON.reloadMs || RELOAD_MS)
   $('#ammo').textContent = '换弹中…'
   feed('<span style="color:#8b949e">换弹中…</span>')
@@ -2731,7 +2749,7 @@ function tryFire() {
   // DMR 开镜：站定 = 完全精准（零散布）；移动中才有一点散布
   const spread = dmrAds
     ? (movingNow ? 0.004 : 0)
-    : WEAPON.spread * (1 + Math.min(me.spray, 6) * 0.5) * (ads ? 0.45 : 1)
+    : WEAPON.spread * (1 + Math.min(me.spray, 6) * 0.5) * (ads ? 0.3 : 1)
   dir.x += (Math.random() - 0.5) * spread
   dir.y += (Math.random() - 0.5) * spread
   dir.normalize()
@@ -4090,6 +4108,15 @@ window.__game = {
   get fx() { return { fx: fxList.length, tracers: tracerList.length, holes: holes.length } },
   showDmgDir,
   get vmState() { return { active: Object.keys(vmGuns).filter(k => vmGuns[k].visible), scope: vmScopeOn, sprint: Math.round(vmSprintAmt * 100) / 100 } },
+  adsDotNdc() {
+    if (!camera) return null
+    let dot = null
+    camera.traverse(o => { if (o.isMesh && o.material && o.material.color && o.material.color.getHex && o.material.color.getHex() === 0xff3b30) dot = o })
+    if (!dot) return null
+    dot.updateWorldMatrix(true, false)
+    const v = new THREE.Vector3().setFromMatrixPosition(dot.matrixWorld).project(camera)
+    return [Math.round(v.x * 1000) / 1000, Math.round(v.y * 1000) / 1000]
+  },
   get maps() { return Object.keys(MAPS) },
   switchMap,
   get arena() { return { w: ARENA.w, d: ARENA.d } },
