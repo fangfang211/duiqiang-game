@@ -493,6 +493,7 @@ function setAmbience(themeKey) {
   const a = audio(); if (!a) return
   const cfg = themeKey === 'snow'
     ? { gain: 0.075, freq: 640 }
+    : themeKey === 'indoor' ? { gain: 0.022, freq: 190 }
     : themeKey === 'town' ? { gain: 0.04, freq: 330 } : { gain: 0.028, freq: 430 }
   ambience.lp.frequency.setTargetAtTime(cfg.freq, a.currentTime, 0.6)
   ambience.g.gain.setTargetAtTime(cfg.gain, a.currentTime, 0.7)
@@ -659,6 +660,14 @@ const THEMES = {
     sunColor: 0xeef4ff, sunInt: 2.1, sunPos: [22, 26, 26],
     sunSpritePos: [90, 110, 105], sunSpriteScale: 50,
     exposure: 1.18, envGround: 0x9aa7b5,
+  },
+  indoor: {
+    skyStops: [[0, '#06080b'], [0.5, '#0b0f14'], [1, '#11161c']],
+    cloud: '180,190,200', clouds: 0, fog: 0x0c1016, fogNear: 14, fogFar: 62, bg: 0x080b0f,
+    hemiSky: 0x8b99ab, hemiGround: 0x25231f, hemiInt: 0.62,
+    sunColor: 0xdfe8ff, sunInt: 1.7, sunPos: [10, 26, 8],
+    sunSpritePos: [0, 0, 0], sunSpriteScale: 0.001,
+    exposure: 1.38, envGround: 0x14171b,
   },
 }
 
@@ -1559,11 +1568,11 @@ const MAPS = {
     build: buildDepot,
     swatch: 'linear-gradient(90deg,#3d5c78,#c8b594,#e8c795)',
   },
-  town: {
-    name: '荒漠小镇', desc: '黄沙土坯房 · 黄昏', w: 64, d: 42, theme: 'town',
-    targets: [[-18, 17, 1.2], [0, 16, 3.2], [18, 2, 1.2]],
-    build: buildTown,
-    swatch: 'linear-gradient(90deg,#6a6f86,#e8b078,#b98a62)',
+  indoor: {
+    name: '地下仓库', desc: '室内 CQB · 走廊与二层平台', w: 48, d: 32, theme: 'indoor',
+    targets: [[-14, -2, 1.2], [0, 12, 1.2], [14, 2, 1.2]],
+    build: buildIndoor,
+    swatch: 'linear-gradient(90deg,#141b23,#4a5561,#dfe8ff)',
   },
   snow: {
     name: '雪地哨所', desc: '雪原哨塔 · 冷光', w: 64, d: 42, theme: 'snow',
@@ -1944,6 +1953,140 @@ function buildSnowOutpost() {
   for (const [lx, lz] of [[-30, -19], [30, -19], [-30, 19], [30, 19]]) buildLamp(lx, lz)
   addGroundDecal(TEX.hazard.image, 2.0, 0.6, -12, -4.3)
   addGroundDecal(TEX.hazard.image, 2.0, 0.6, 12, 5.3)
+}
+
+/* ============ 地图：地下仓库（全室内 CQB） ============ */
+function buildIndoor() {
+  const W = ARENA.w, D = ARENA.d, H = 4.2, T = 0.36
+  const halfW = W / 2, halfD = D / 2
+
+  // ---- 地面 ----
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(W + 30, D + 30), L('ground', 24, 18, { color: 0x8e9298, roughness: 0.9 }))
+  ground.rotation.x = -Math.PI / 2
+  ground.receiveShadow = true
+  ground.userData.solid = true
+  worldAdd(ground)
+
+  const wallDark = new THREE.MeshStandardMaterial({ color: 0x2c323a, roughness: 0.8, metalness: 0.25 })
+  const steel = new THREE.MeshStandardMaterial({ color: 0x39414a, roughness: 0.55, metalness: 0.65 })
+  const floorTrim = new THREE.MeshStandardMaterial({ color: 0x1d2228, roughness: 0.85, metalness: 0.15 })
+  const lightMat = new THREE.MeshBasicMaterial({ color: 0xf4f8ff })
+
+  // ---- 墙体（带踢脚线/顶梁装饰）----
+  const wallZ = (z, x1, x2) => {
+    const len = Math.abs(x2 - x1), xc = (x1 + x2) / 2
+    if (len < 0.1) return
+    const mat = L('concrete', Math.max(2, Math.round(len / 2.4)), 2, { color: 0x9aa2ad })
+    addBox({ w: len, h: H, d: T, x: xc, y: H / 2, z, mat, collide: true, solid: true })
+    addBox({ w: len + T, h: 0.34, d: T + 0.06, x: xc, y: 0.17, z, mat: wallDark, collide: false, solid: false, cast: false })
+    addBox({ w: len + T, h: 0.16, d: T + 0.08, x: xc, y: H - 0.1, z, mat: steel, collide: false, solid: false, cast: false })
+  }
+  const wallX = (x, z1, z2) => {
+    const len = Math.abs(z2 - z1), zc = (z1 + z2) / 2
+    if (len < 0.1) return
+    const mat = L('concrete', Math.max(2, Math.round(len / 2.4)), 2, { color: 0x9aa2ad })
+    addBox({ w: T, h: H, d: len, x, y: H / 2, z: zc, mat, collide: true, solid: true })
+    addBox({ w: T + 0.06, h: 0.34, d: len + T, x, y: 0.17, z: zc, mat: wallDark, collide: false, solid: false, cast: false })
+    addBox({ w: T + 0.08, h: 0.16, d: len + T, x, y: H - 0.1, z: zc, mat: steel, collide: false, solid: false, cast: false })
+  }
+  // 外墙
+  wallZ(-halfD, -halfW, halfW); wallZ(halfD, -halfW, halfW)
+  wallX(-halfW, -halfD, halfD); wallX(halfW, -halfD, halfD)
+  // 内部隔墙：x=±8 留门（z -1.5..1.5）；z=±5 留门（x -3..3）
+  wallX(-8, -halfD, -1.5); wallX(-8, 1.5, halfD)
+  wallX(8, -halfD, -1.5); wallX(8, 1.5, halfD)
+  wallZ(-5, -8, -3); wallZ(-5, 3, 8)
+  wallZ(5, -8, -3); wallZ(5, 3, 8)
+
+  // 门框金属包边
+  for (const [x, z, w, d] of [
+    [-8, -1.5, T + 0.14, 0.16], [-8, 1.5, T + 0.14, 0.16],
+    [8, -1.5, T + 0.14, 0.16], [8, 1.5, T + 0.14, 0.16],
+    [-3, -5, 0.16, T + 0.14], [3, -5, 0.16, T + 0.14],
+    [-3, 5, 0.16, T + 0.14], [3, 5, 0.16, T + 0.14],
+  ]) {
+    addBox({ w, h: H, d, x, y: H / 2, z, mat: steel, collide: false, solid: false, cast: false })
+  }
+
+  // ---- 天花板 + 钢梁 + 管线 ----
+  addBox({ w: W + 1.2, h: 0.24, d: D + 1.2, x: 0, y: H + 0.12, z: 0, mat: L('concrete', 12, 8, { color: 0x4a525c, roughness: 0.9 }), collide: false, solid: true, cast: false, receive: false })
+  for (const bz of [-10, -3.3, 3.3, 10]) {
+    addBox({ w: W, h: 0.22, d: 0.3, x: 0, y: H - 0.28, z: bz, mat: steel, collide: false, solid: false, cast: false })
+  }
+  const pipeMat = new THREE.MeshStandardMaterial({ color: 0x4d565f, roughness: 0.5, metalness: 0.6 })
+  for (const pz of [-13.5, 13.5]) {
+    const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, W - 2, 8), pipeMat)
+    pipe.rotation.z = Math.PI / 2; pipe.position.set(0, H - 0.55, pz); worldAdd(pipe)
+  }
+
+  // ---- 吊装灯箱 + 点光源（室内主要照明）----
+  const lightPos = [[-16, -8], [-16, 8], [16, -8], [16, 8], [0, -10], [0, 10], [0, 0]]
+  for (const [lx, lz] of lightPos) {
+    addBox({ w: 0.95, h: 0.1, d: 0.34, x: lx, y: H - 0.62, z: lz, mat: lightMat, collide: false, solid: false, cast: false })
+    addBox({ w: 1.1, h: 0.06, d: 0.5, x: lx, y: H - 0.55, z: lz, mat: steel, collide: false, solid: false, cast: false })
+    const pl = new THREE.PointLight(0xe6f0ff, 22, 16, 2)
+    pl.position.set(lx, H - 0.95, lz)
+    worldAdd(pl)
+  }
+
+  // ---- 中央大厅 ----
+  for (const [px, pz] of [[-4, -2.6], [4, -2.6], [-4, 2.6], [4, 2.6]]) {
+    addBox({ w: 0.65, h: H, d: 0.65, x: px, y: H / 2, z: pz, mat: L('concrete', 1, 2, { color: 0x7f8792 }), collide: true, solid: true })
+    addBox({ w: 0.8, h: 0.3, d: 0.8, x: px, y: 0.15, z: pz, mat: wallDark, collide: false, solid: false, cast: false })
+  }
+  buildCrate(0, 0, 1.2, 0); buildCrate(0, 0, 1.2, 1.2)
+  buildBarrier(-5.5, 3.8, 'x'); buildBarrier(5.5, -3.8, 'x')
+  buildSandbags(-5.5, -3.8, 'x', 2.8, 1); buildSandbags(5.5, 3.8, 'x', 2.8, 1)
+  buildBarrel(7.2, 4.2, 'red'); buildBarrel(-7.2, -4.2, 'blue')
+
+  // ---- 北房：二层平台 + 楼梯（每级 0.4m 可走上去）+ 箱子 ----
+  const platY = 1.2
+  addBox({ w: 10, h: 0.22, d: 2.8, x: 0, y: platY - 0.11, z: -14.3, mat: L('concrete', 4, 2, { color: 0x7b848e }), collide: true, solid: true })
+  addBox({ w: 10, h: 0.05, d: 0.16, x: 0, y: platY + 0.02, z: -12.9, mat: floorTrim, collide: false, solid: false, cast: false })
+  for (let i = 0; i < 3; i++) {
+    const top = 0.4 * (i + 1)
+    const zz = -11.6 - i * 0.65
+    addBox({ w: 3.2, h: top, d: 0.65, x: 0, y: top / 2, z: zz, mat: L('concrete', 2, 1, { color: 0x6d757f }), collide: true, solid: true })
+  }
+  buildCrate(-3.6, -14.6, 1.1, 1.2); buildCrate(3.6, -14.6, 1.1, 1.2)
+  buildBarrier(-4, -7.5, 'x'); buildBarrier(4, -6.5, 'x')
+  buildCrate(-6.2, -6.2, 1.2, 0); buildCrate(6.2, -6.2, 1.2, 0)
+
+  // ---- 南房 ----
+  buildCrate(-2, 14, 1.2, 0); buildCrate(-2, 14, 1.2, 1.2)
+  buildCrate(5, 13, 1.2, 0); buildCrate(0, 14.4, 1.2, 0)
+  buildBarrier(-4, 10, 'x'); buildBarrier(4, 8, 'x')
+  buildSandbags(-5, 13, 'x', 2.8, 2); buildSandbags(5, 11, 'x', 2.8, 1)
+  buildBarrel(7, 15, 'red'); buildBarrel(-7, 15, 'blue')
+
+  // ---- 西长厅 ----
+  buildContainer(-21.2, -9, 6, 'z', 'red')
+  buildContainer(-21.2, 9, 6, 'z', 'blue')
+  buildContainer(-13, -14.2, 6, 'x', 'gray')
+  buildBrick(-12, -10, 4, 'z', 2.0)
+  buildBrick(-16, 6, 4, 'x', 1.8)
+  buildBarrier(-16, -2, 'x'); buildBarrier(-12, 4, 'x'); buildBarrier(-20, 2, 'z')
+  buildSandbags(-14, 10, 'x', 2.8, 1); buildSandbags(-18, -4, 'z', 2.8, 1)
+  buildCrate(-11, -2, 1.2, 0); buildCrate(-12, 8, 1.2, 0); buildCrate(-15, -12, 1.2, 0)
+  buildBarrel(-22.5, 14, 'red'); buildBarrel(-22.5, 14.7, 'blue'); buildBarrel(-10, 15, 'gray')
+
+  // ---- 东长厅 ----
+  buildContainer(21.2, 9, 6, 'z', 'green')
+  buildContainer(21.2, -9, 6, 'z', 'orange')
+  buildContainer(13, 14.2, 6, 'x', 'blue')
+  buildBrick(12, 10, 4, 'z', 2.0)
+  buildBrick(16, -6, 4, 'x', 1.8)
+  buildBarrier(17, 2, 'x'); buildBarrier(12, -4, 'x'); buildBarrier(20, -2, 'z')
+  buildSandbags(14, -10, 'x', 2.8, 1); buildSandbags(18, 4, 'z', 2.8, 1)
+  buildCrate(11, 2, 1.2, 0); buildCrate(12, -8, 1.2, 0); buildCrate(15, 12, 1.2, 0)
+  buildBarrel(22.5, -14, 'red'); buildBarrel(22.5, -14.7, 'gray'); buildBarrel(10, -15, 'blue')
+
+  // ---- 地面警示/门口标线 ----
+  addGroundDecal(TEX.hazard.image, 6.0, 0.5, 0, -5)
+  addGroundDecal(TEX.hazard.image, 6.0, 0.5, 0, 5)
+  addGroundDecal(TEX.hazard.image, 0.5, 3.0, -8, 0)
+  addGroundDecal(TEX.hazard.image, 0.5, 3.0, 8, 0)
+  addGroundDecal(TEX.hazard.image, 3.2, 0.5, 0, -11.2)
 }
 
 /* ============ 玩家 ============ */
