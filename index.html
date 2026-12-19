@@ -240,19 +240,19 @@ const WEAPONS = {
     name: 'AR', key: '1',
     fireMs: 110, mag: 30, reloadMs: 1800,
     baseDmg: 34, minDmg: 20, falloffStart: 12, falloffEnd: 50, headMult: 1.8,
-    range: 120, spread: 0.0035, recoilV: 0.010, recoilH: 0.004,
+    range: 120, spread: 0.0035, recoilV: 0.010, recoilH: 0.004, recoilBack: 0.16,
   },
   smg: {
     name: 'SMG', key: '2',
     fireMs: 70, mag: 35, reloadMs: 1400,
     baseDmg: 24, minDmg: 12, falloffStart: 8, falloffEnd: 32, headMult: 1.5,
-    range: 80, spread: 0.0065, recoilV: 0.008, recoilH: 0.006,
+    range: 80, spread: 0.0065, recoilV: 0.008, recoilH: 0.006, recoilBack: 0.22,
   },
   dmr: {
     name: 'DMR', key: '3',
     fireMs: 420, mag: 10, reloadMs: 2200,
     baseDmg: 62, minDmg: 48, falloffStart: 25, falloffEnd: 70, headMult: 2.4,
-    range: 160, spread: 0.0012, recoilV: 0.028, recoilH: 0.003,
+    range: 160, spread: 0.0012, recoilV: 0.022, recoilH: 0.0015, recoilBack: 0.11,
   },
 }
 let WEAPON = WEAPONS.ar          // 当前武器（开始后可在 1/2/3 间切换）
@@ -277,7 +277,7 @@ let room = null, selfInfo = null
 const players = new Map()    // peerId -> {mesh, pos, yaw, hp, alive, kills, deaths, lastT, targetPos, rtt}
 let me = null                // 自己
 let running = false, roundEndsAt = 0, roundActive = false
-let lastFire = 0, keys = {}, yaw = 0, pitch = 0, locked = false, recoilPending = 0, firing = false
+let lastFire = 0, keys = {}, yaw = 0, pitch = 0, locked = false, recoilPending = 0, recoilPendingYaw = 0, firing = false
 let netState = { peers: 0, rtt: null, way: '—', v6: '—' }
 const countedDeaths = new Set()
 const diagRows = []
@@ -2573,6 +2573,7 @@ function switchWeapon(id) {
   const w = WEAPONS[id]
   if (!w || w === WEAPON) return
   if (ads) ads = false
+  recoilPending = 0; recoilPendingYaw = 0
   WEAPON = w
   me.ammo = w.mag
   me.reloading = false
@@ -2701,29 +2702,38 @@ function tryFire() {
   // 广播枪声（其他玩家听见方向/距离）
   netSend.shot?.({ p: [me.pos.x, me.pos.z], w: WEAPON.name }).catch(() => {})
 
-  // 后坐力：抬枪口（垂直 + 随机水平），随后在 loop 里自动回落
-  pitch += WEAPON.recoilV
-  yaw += (Math.random() - 0.5) * WEAPON.recoilH * 2
-  recoilPending += WEAPON.recoilV
-
   // 开火前先把相机同步到当前位置/朝向，避免用到上一帧的旧坐标
   camera.position.set(me.pos.x, EYE_H + me.pos.y, me.pos.z)
   camera.rotation.set(pitch, yaw, 0, 'YXZ')
 
-  // 射线：从眼睛沿视线方向，附加随机散布（连发时逐渐扩散）
+  // 射线：按「开火瞬间准星所指方向」计算 —— 必须先算弹道，再施加后坐力！
+  // 之前顺序反了：后坐力先加到 pitch，子弹跟着抬高，导致弹着点落在十字准星上方。
   const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion)
-  const spread = WEAPON.spread * (1 + Math.min(me.spray, 6) * 0.5) * (ads ? (WEAPON.name === 'DMR' ? 0.22 : 0.45) : 1)
+  const dmrAds = ads && WEAPON.name === 'DMR'
+  const movingNow = !!(keys.KeyW || keys.KeyS || keys.KeyA || keys.KeyD)
+  // DMR 开镜：站定 = 完全精准（零散布）；移动中才有一点散布
+  const spread = dmrAds
+    ? (movingNow ? 0.004 : 0)
+    : WEAPON.spread * (1 + Math.min(me.spray, 6) * 0.5) * (ads ? 0.45 : 1)
   dir.x += (Math.random() - 0.5) * spread
   dir.y += (Math.random() - 0.5) * spread
   dir.normalize()
   me.spray = Math.min(me.spray + 1, 8)      // 连发越久越散
+
+  // 后坐力：子弹射出后镜头才上跳（垂直 + 随机水平），随后在 loop 里平滑回落
+  pitch += WEAPON.recoilV
+  const hy = (Math.random() - 0.5) * WEAPON.recoilH * 2
+  yaw += hy
+  recoilPending += WEAPON.recoilV
+  recoilPendingYaw += hy
   const origin = camera.position.clone()
   const raycaster = new THREE.Raycaster(origin, dir, 0, WEAPON.range)
   // 枪口世界坐标（画曳光弹用）
   let muzzle = origin.clone()
   if (vmGun) {
+    const mz = vmMuzzles[WEAPON.name === 'SMG' ? 'SMG' : WEAPON.name === 'DMR' ? 'DMR' : 'AR'] || vmMuzzles.AR
     vmGun.updateWorldMatrix(true, false)
-    muzzle = new THREE.Vector3(0, -0.065, -0.93).applyMatrix4(vmGun.matrixWorld)
+    muzzle = new THREE.Vector3(0, mz.y, mz.z).applyMatrix4(vmGun.matrixWorld)
   }
   // 收集所有可命中的东西：活着的练习靶 + 活着的玩家身体部件
   const hitables = []
@@ -3263,6 +3273,7 @@ function beginRound(dur) {
   roundEndsAt = now() + dur
   me.kills = 0; me.deaths = 0; me.deathSeq = 0; me.hp = HP_MAX; me.alive = true; me.ammo = WEAPON.mag
   me.lastHit = null
+  recoilPending = 0; recoilPendingYaw = 0
   const kb = document.getElementById('killBanner'); if (kb) kb.className = ''
   countedDeaths.clear()
   armHistoryGuard()
@@ -3340,11 +3351,18 @@ function loop() {
   // 连发：按住左键时按武器射速持续开火
   if (firing && locked && me.alive && !me.reloading) tryFire()
 
-  // 后坐力回落（松手后枪口慢慢归位）
+  // 后坐力回落（按武器回正速度，垂直 + 水平都平滑归位）
+  const recBack = WEAPON.recoilBack || 0.3
   if (recoilPending > 0) {
-    const back = Math.min(recoilPending, dt * 0.9)
+    const back = Math.min(recoilPending, dt * recBack)
     pitch -= back
     recoilPending -= back
+  }
+  if (Math.abs(recoilPendingYaw) > 0.00001) {
+    const stepY = Math.min(Math.abs(recoilPendingYaw), dt * recBack)
+    const sgnY = Math.sign(recoilPendingYaw)
+    yaw -= sgnY * stepY
+    recoilPendingYaw -= sgnY * stepY
   }
   // 停火后散布恢复
   if (me.spray > 0) me.spray = Math.max(0, me.spray - dt * 6)
