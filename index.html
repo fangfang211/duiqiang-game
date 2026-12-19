@@ -184,6 +184,13 @@
     <div class="hint" id="bootHint" style="color:#d29922">正在加载引擎（首次约需 2-5 秒，之后有缓存）</div>
     <input id="codeInput" placeholder="房间码" maxlength="6" autocomplete="off">
     <button id="btnJoin" class="ghost" disabled>加入</button>
+    <button id="btnSolo" class="ghost" disabled>单人打机器人（3 个 AI）</button>
+  </div>
+  <div class="card" id="panelSolo" style="display:none">
+    <div class="roomcode" style="font-size:24px;letter-spacing:2px">人机对战</div>
+    <button id="btnSoloAgain">再来一局</button>
+    <button id="btnSoloBack" class="ghost" style="font-weight:400">返回菜单</button>
+    <div class="hint" id="soloHint"></div>
   </div>
   <div class="card" id="panelRoom" style="display:none">
     <div style="font-size:13px;color:#8b949e;text-align:center">把这个码发给朋友，他们输进去就能玩</div>
@@ -276,7 +283,9 @@ let renderer, scene, camera, clock
 let MAP_ROOT = null, skyMesh = null, sunSprite = null, hemiLight = null, sunLight = null, envRT = null
 let currentMapId = 'depot'
 let myName = ''
+let localMode = false
 let radarCtx = null, radarLast = 0
+let lastBoardT = 0
 let mapSynced = false          // 只有知道正确地图的一方（房主或已同步者）才向新加入者宣告地图
 let snowPoints = null
 let room = null, selfInfo = null
@@ -2895,6 +2904,9 @@ function clearBulletHoles() {
 let netSend = {}   // 各种 action
 
 async function startRoom(code, isCreator) {
+  localMode = false
+  clearBots()
+  const sp = document.getElementById('panelSolo'); if (sp) sp.style.display = 'none'
   mapSynced = !!isCreator
   // 先用假 UI 表示"正在连接"，失败要能退回去
   $('#roomCode').textContent = code
@@ -3099,6 +3111,235 @@ function removeRemote(peerId) {
   updateWaitHint()
 }
 
+/* ============ 单人模式：机器人 AI ============ */
+const BOT_NAMES = ['机器人1', '机器人2', '机器人3']
+let botSeq = 0
+const botRay = new THREE.Raycaster()
+
+function botCollides(x, z) {
+  if (Math.abs(x) > ARENA.w / 2 - 0.6 || Math.abs(z) > ARENA.d / 2 - 0.6) return true
+  for (const c of colliders) {
+    if (Math.abs(x - c.x) < c.w / 2 + 0.45 && Math.abs(z - c.z) < c.d / 2 + 0.45) return true
+  }
+  if (me && Math.hypot(x - me.pos.x, z - me.pos.z) < 1.0) return true
+  return false
+}
+
+// 机器人碰撞：把位置推出掩体（和玩家 movePlayer 同样的"最近面推出"），这样卡在掩体边上也能走出来
+function resolveBotPos(nx, nz) {
+  nx = clamp(nx, -ARENA.w / 2 + 0.6, ARENA.w / 2 - 0.6)
+  nz = clamp(nz, -ARENA.d / 2 + 0.6, ARENA.d / 2 - 0.6)
+  for (const c of colliders) {
+    const hw = c.w / 2 + 0.4, hd = c.d / 2 + 0.4
+    const dx = nx - c.x, dz = nz - c.z
+    if (Math.abs(dx) < hw && Math.abs(dz) < hd) {
+      const px = hw - Math.abs(dx), pz = hd - Math.abs(dz)
+      if (px < pz) nx += Math.sign(dx || 1) * px
+      else nz += Math.sign(dz || 1) * pz
+    }
+  }
+  if (me) {
+    const ddx = nx - me.pos.x, ddz = nz - me.pos.z, dd = Math.hypot(ddx, ddz)
+    if (dd < 1.0 && dd > 0.001) { nx = me.pos.x + ddx / dd; nz = me.pos.z + ddz / dd }
+  }
+  return [nx, nz]
+}
+
+function botSafePoint() {
+  for (let i = 0; i < 40; i++) {
+    const x = (Math.random() - 0.5) * (ARENA.w - 8)
+    const z = (Math.random() - 0.5) * (ARENA.d - 8)
+    if (botCollides(x, z)) continue
+    let ok = true
+    for (const p of players.values()) {
+      if (p.isBot && p.alive && Math.hypot(x - p.mesh.position.x, z - p.mesh.position.z) < 2.2) { ok = false; break }
+    }
+    if (ok) return [x, z]
+  }
+  return [(Math.random() - 0.5) * (ARENA.w - 10), (Math.random() - 0.5) * (ARENA.d - 10)]
+}
+
+function addBot(name, x, z) {
+  const ACCENTS = [0xd0562a, 0x3f8fc4, 0xd4a02a, 0x7fbf4d, 0xc44d7a, 0x8e6fd8]
+  const mesh = makeAvatar(ACCENTS[players.size % ACCENTS.length])
+  mesh.position.set(x, 0, z)
+  scene.add(mesh)
+  const hitMeshes = []
+  mesh.traverse(o => { if (o.isMesh && !o.userData.noHit) hitMeshes.push(o) })
+  const key = 'bot-' + (++botSeq)
+  const bot = {
+    mesh, hitMeshes, isBot: true,
+    pos: [x, z], targetPos: [x, z],
+    targetYaw: 0, targetY: 0, hp: HP_MAX, alive: true, kills: 0, deaths: 0,
+    lastT: now(), rtt: null, userId: key, name,
+    walkPhase: 0, walkAmt: 0, animX: x, animZ: z,
+    shotKick: 0, hitT: 0, weapon: 'AR', landT: 0, wasAir: false, radarUntil: 0,
+    ai: { think: 0, dest: null, fireCd: 1 + Math.random(), lastX: x, lastZ: z, los: false },
+  }
+  players.set(key, bot)
+  return bot
+}
+
+function clearBots() {
+  for (const [key, p] of [...players]) {
+    if (!p.isBot) continue
+    scene.remove(p.mesh)
+    p.mesh.traverse(o => {
+      if (!o.material) return
+      const ms = Array.isArray(o.material) ? o.material : [o.material]
+      for (const m of ms) m.dispose?.()
+    })
+    players.delete(key)
+  }
+}
+
+function botHasLOS(p) {
+  if (!me) return false
+  const bx = p.mesh.position.x, bz = p.mesh.position.z
+  const from = new THREE.Vector3(bx, 1.45, bz)
+  const to = new THREE.Vector3(me.pos.x, me.pos.y + 1.15, me.pos.z)
+  const d = from.distanceTo(to)
+  if (d < 0.8) return true
+  botRay.set(from, to.clone().sub(from).normalize())
+  botRay.far = d
+  const hits = botRay.intersectObjects(wallMeshes, false)
+  return !hits.length || hits[0].distance >= d - 0.4
+}
+
+function respawnBot(pid) {
+  const p = players.get(pid)
+  if (!p || !p.isBot || !roundActive) return
+  const pt = botSafePoint()
+  p.mesh.position.set(pt[0], 0, pt[1])
+  p.pos = [pt[0], pt[1]]; p.targetPos = [pt[0], pt[1]]
+  p.hp = HP_MAX; p.alive = true; p.targetY = 0; p.radarUntil = 0
+  p.ai.think = 0; p.ai.dest = null; p.ai.los = false; p.ai.fireCd = 1 + Math.random()
+  p.ai.lastX = pt[0]; p.ai.lastZ = pt[1]
+  p.mesh.visible = true
+}
+
+function botShoot(p) {
+  if (!me || !me.alive || !roundActive) return
+  const bx = p.mesh.position.x, bz = p.mesh.position.z
+  const dist = Math.hypot(me.pos.x - bx, me.pos.z - bz)
+  p.shotKick = 1
+  p.radarUntil = now() + 2600
+  const ud = p.mesh.userData
+  if (ud.muzzle) { ud.muzzle.material.opacity = 0.95; ud.muzzle.rotation.z = Math.random() * Math.PI }
+  playRemoteShot({ p: [bx, bz], w: 'AR' })
+  // 曳光：枪口 → 玩家附近（未命中带偏移）
+  const from = new THREE.Vector3(bx, 1.3, bz)
+  const to = new THREE.Vector3(me.pos.x, me.pos.y + 1.15, me.pos.z)
+  const invuln = now() < (me.invulnUntil || 0)
+  const moving = keys.KeyW || keys.KeyS || keys.KeyA || keys.KeyD
+  const los = botHasLOS(p)
+  let chance = clamp(0.48 - dist * 0.009, 0.1, 0.4) * (moving ? 0.78 : 1)
+  const hit = !invuln && los && Math.random() < chance
+  if (!hit) {
+    to.x += (Math.random() - 0.5) * 2.2; to.y += (Math.random() - 0.5) * 1.2; to.z += (Math.random() - 0.5) * 2.2
+    spawnTracer(from, to)
+    return
+  }
+  spawnTracer(from, to)
+  const isHead = Math.random() < 0.06
+  const dmg = Math.round(isHead ? 26 : 10 + Math.random() * 6)
+  me.lastHit = { by: p.userId, byName: p.name, h: isHead, w: 'AR' }
+  me.hp -= dmg
+  updateHp()
+  showDmgDir(bx, bz)
+  $('#hurt').style.opacity = '1'
+  sfxHurt()
+  shake = Math.max(shake, 1.2)
+  setTimeout(() => $('#hurt').style.opacity = '0', 220)
+  if (me.hp <= 0) {
+    p.kills++
+    die(p.userId)
+    renderBoard()
+  }
+}
+
+function updateBots(dt) {
+  if (!localMode || !roundActive || !me) return
+  for (const p of players.values()) {
+    if (!p.isBot || !p.ai) continue
+    if (!p.alive) continue
+    const ai = p.ai
+    const bx = p.mesh.position.x, bz = p.mesh.position.z
+    const dxp = me.pos.x - bx, dzp = me.pos.z - bz
+    const distP = Math.hypot(dxp, dzp)
+
+    ai.think -= dt
+    if (ai.think <= 0) {
+      ai.think = 0.45 + Math.random() * 0.4
+      const moved = Math.hypot(bx - ai.lastX, bz - ai.lastZ)
+      ai.lastX = bx; ai.lastZ = bz
+      ai.los = botHasLOS(p)
+      // 选下一个移动点：没看到/太远 → 朝玩家靠近；交战中 → 左右横移
+      if (!ai.dest || moved < 0.25 || Math.hypot(ai.dest[0] - bx, ai.dest[1] - bz) < 0.8) {
+        const baseAng = Math.atan2(dxp, dzp)
+        const trying = (distP > 14 || !ai.los)
+          ? { base: baseAng, spread: 1.1, min: 4, max: 8 }
+          : { base: baseAng + (Math.random() < 0.5 ? -1 : 1) * (Math.PI / 2), spread: 0.7, min: 2.5, max: 4.5 }
+        let picked = null
+        for (let k = 0; k < 8; k++) {
+          const ang = trying.base + (Math.random() - 0.5) * trying.spread
+          const step = trying.min + Math.random() * (trying.max - trying.min)
+          const tx = bx + Math.sin(ang) * step, tz = bz + Math.cos(ang) * step
+          if (!botCollides(tx, tz)) { picked = [tx, tz]; break }
+        }
+        if (picked) ai.dest = picked
+        else if (distP > 10) ai.dest = botSafePoint()
+        else ai.dest = null
+      }
+    }
+
+    // 移动：直接更新位置（不走网络插值），碰到掩体沿边推出/滑动
+    if (ai.dest) {
+      let mx = ai.dest[0] - bx, mz = ai.dest[1] - bz
+      const ml = Math.hypot(mx, mz)
+      if (ml > 0.15) {
+        const spd = (distP > 18 || !ai.los) ? 4.6 : 3.4
+        mx /= ml; mz /= ml
+        const [rx, rz] = resolveBotPos(bx + mx * spd * dt, bz + mz * spd * dt)
+        p.mesh.position.x = rx; p.mesh.position.z = rz
+        p.pos = [rx, rz]; p.targetPos = [rx, rz]
+      }
+    }
+    // 朝向：看到玩家时面向玩家，否则面向移动方向
+    if (ai.los && distP < 30) p.targetYaw = Math.atan2(-dxp, -dzp)
+    else if (ai.dest) {
+      const mx2 = ai.dest[0] - p.mesh.position.x, mz2 = ai.dest[1] - p.mesh.position.z
+      if (Math.hypot(mx2, mz2) > 0.2) p.targetYaw = Math.atan2(-mx2, -mz2)
+    }
+    // 开火（有视线且在射程内）
+    if (ai.los && distP < 42 && me.alive) {
+      ai.fireCd -= dt
+      if (ai.fireCd <= 0) {
+        ai.fireCd = 1.05 + Math.random() * 0.55
+        botShoot(p)
+      }
+    } else {
+      ai.fireCd = Math.max(ai.fireCd, 0.45)
+    }
+  }
+}
+
+function startSolo() {
+  if (room || roundActive) return
+  localMode = true
+  const ps = document.getElementById('panelSolo'); if (ps) ps.style.display = 'none'
+  const pstart = document.getElementById('panelStart'); if (pstart) pstart.style.display = 'none'
+  const proom = document.getElementById('panelRoom'); if (proom) proom.style.display = 'none'
+  const ni = document.getElementById('nameInput')
+  myName = sanitizeName(ni ? ni.value : '') || '你'
+  try { localStorage.setItem('duiqiang_name', myName) } catch (e) {}
+  clearBots()
+  for (let i = 0; i < 3; i++) {
+    addBot(BOT_NAMES[i], (Math.random() - 0.5) * (ARENA.w - 14), (Math.random() - 0.5) * (ARENA.d - 14))
+  }
+  beginRound(ROUND_MS)
+}
+
 function updateWaitHint() {
   const n = players.size
   $('#waitHint').textContent = n ? `房间里还有 ${n} 人（可以开始）` : '等待其他人加入…'
@@ -3169,21 +3410,33 @@ function hitRemote(victimPid, dmg, isHead, dist) {
   p.hitT = 1
   p.radarUntil = now() + 3000
 
-  // 通知对方：伤害 + 攻击者 id（受害者死亡时据此把击杀记到攻击者名下）
-  netSend.hit?.({ v: p.userId, d: dmg, h: isHead ? 1 : 0, m: Math.round(d), a: selfInfo.userId, an: myName, px: me.pos.x, pz: me.pos.z, w: WEAPON.name }).catch(() => {})
+  // 通知对方：伤害 + 攻击者 id（受害者死亡时据此把击杀记到攻击者名下）；机器人不发包
+  if (!p.isBot && selfInfo) {
+    netSend.hit?.({ v: p.userId, d: dmg, h: isHead ? 1 : 0, m: Math.round(d), a: selfInfo.userId, an: myName, px: me.pos.x, pz: me.pos.z, w: WEAPON.name }).catch(() => {})
+  }
 
   const tag = isHead ? '<span class="ok">爆头</span>' : '命中'
   if (p.hp <= 0) {
     p.alive = false
     p.hp = 0
     p.deaths++
-    feed(`${tag} <span class="warn">-${Math.round(dmg)}</span>`)
-    // 击杀数以受害者广播的 died 为准（见 diedAct），这里不提前 me.kills++
-    // 对方会在 3 秒后自行重生并广播；这里只做本地兜底标记
-    setTimeout(() => {
-      const q = players.get(victimPid)
-      if (q && !q.alive) { q.alive = true; q.hp = HP_MAX }
-    }, RESPAWN_MS)
+    if (p.isBot) {
+      // 单人模式：击杀本地结算（无网络 died 广播）
+      me.kills++
+      updateHud(); renderBoard()
+      showKillBanner('kill', '击杀 ' + p.name, (isHead ? '爆头 · ' : '') + (WEAPON.name + ' · ') + '击杀 +1')
+      feed(`你 击杀了 <b>${escHtml(p.name)}</b>${isHead ? ' <span class="ok">爆头</span>' : ''}`)
+      sfxKill(); hitmarker(true)
+      setTimeout(() => respawnBot(victimPid), RESPAWN_MS)
+    } else {
+      feed(`${tag} <span class="warn">-${Math.round(dmg)}</span>`)
+      // 击杀数以受害者广播的 died 为准（见 diedAct），这里不提前 me.kills++
+      // 对方会在 3 秒后自行重生并广播；这里只做本地兜底标记
+      setTimeout(() => {
+        const q = players.get(victimPid)
+        if (q && !q.alive) { q.alive = true; q.hp = HP_MAX }
+      }, RESPAWN_MS)
+    }
   } else {
     feed(`${tag} <span class="warn">-${Math.round(dmg)}</span> <span style="color:#8b949e">${Math.round(d)}m</span>`)
     sfxHit(isHead)
@@ -3265,7 +3518,7 @@ function updateHud() {
 function renderBoard() {
   if (!me) return
   const rows = [
-    { name: myName ? ('你 ' + myName) : '你', kills: me.kills, deaths: me.deaths, rtt: netState.rtt, isMe: true },
+    { name: (myName && myName !== '你') ? ('你 ' + myName) : '你', kills: me.kills, deaths: me.deaths, rtt: netState.rtt, isMe: true },
     ...[...players.values()].map(p => ({
       name: p.name || shortName(p.userId),
       kills: p.kills, deaths: p.deaths, rtt: p.rtt, isMe: false,
@@ -3296,7 +3549,7 @@ function beginRound(dur) {
   targetHits = 0
   resetTargets()
   startAmbience(currentMapId)
-  updateHud(); updateHp()
+  updateHud(); updateHp(); renderBoard()
   $('#menu').style.display = 'none'
   $('#dead').style.display = 'none'
 
@@ -3320,6 +3573,10 @@ function beginRound(dur) {
 
   for (const p of players.values()) {
     p.alive = true; p.hp = HP_MAX
+    if (p.isBot) {
+      p.kills = 0; p.deaths = 0; p.radarUntil = 0; p.targetY = 0
+      if (p.ai) { p.ai.think = 0; p.ai.dest = null; p.ai.fireCd = 1 + Math.random(); p.ai.los = false }
+    }
     const sl = slotFor(p.userId || '')
     p.mesh.position.set(sl[0], 0, sl[1])
     p.targetPos = [sl[0], sl[1]]
@@ -3342,11 +3599,21 @@ function endRound() {
   const myK = me.kills
   const rank = board.filter(p => p.kills > myK).length + 1
   $('#menu').style.display = 'flex'
-  $('#panelStart').style.display = 'none'
-  $('#panelRoom').style.display = 'flex'
-  $('#btnStart').textContent = '再来一局'
-  $('#waitHint').innerHTML = `本局结束：你 <b style="color:#58a6ff">${myK}</b> 杀，打靶 <b style="color:#d29922">${targetHits}</b>，第 ${rank} 名<br>` +
-    board.slice(0, 4).map(p => `${escHtml(p.name || shortName(p.userId))}: ${p.kills} 杀`).join('　')
+  if (localMode) {
+    $('#panelStart').style.display = 'none'
+    $('#panelRoom').style.display = 'none'
+    const sp = document.getElementById('panelSolo')
+    if (sp) sp.style.display = 'flex'
+    const sh = document.getElementById('soloHint')
+    if (sh) sh.innerHTML = `本局结束：你 <b style="color:#58a6ff">${myK}</b> 杀，死亡 <b style="color:#f85149">${me.deaths}</b>，第 ${rank} 名<br>` +
+      board.slice(0, 4).map(p => `${escHtml(p.name || shortName(p.userId))}: ${p.kills} 杀`).join('　')
+  } else {
+    $('#panelStart').style.display = 'none'
+    $('#panelRoom').style.display = 'flex'
+    $('#btnStart').textContent = '再来一局'
+    $('#waitHint').innerHTML = `本局结束：你 <b style="color:#58a6ff">${myK}</b> 杀，打靶 <b style="color:#d29922">${targetHits}</b>，第 ${rank} 名<br>` +
+      board.slice(0, 4).map(p => `${escHtml(p.name || shortName(p.userId))}: ${p.kills} 杀`).join('　')
+  }
   dlog('本局结束，我 ' + myK + ' 杀')
 }
 
@@ -3363,6 +3630,8 @@ function loop() {
   $('#timer').textContent = Math.ceil(left / 1000)
   $('#timer').className = left < 10000 ? 'warn' : ''
   if (left <= 0) { endRound(); return }
+  // 记分板定时刷新（延迟/击杀实时变化）
+  if (t - lastBoardT > 500) { lastBoardT = t; renderBoard() }
 
   // 连发：按住左键时按武器射速持续开火
   if (firing && locked && me.alive && !me.reloading) tryFire()
@@ -3387,6 +3656,7 @@ function loop() {
   const wasAir = !me.onGround
   const yBefore = me.pos.y
   movePlayer(dt)
+  updateBots(dt)
   // 自己脚步声（按移动距离触发，冲刺更重更快）
   if (me && me.alive && me.onGround) {
     if (typeof me._stepX === 'number') {
@@ -3731,6 +4001,7 @@ async function boot() {
   $('#btnCreate').disabled = false
   $('#btnCreate').textContent = '建房间'
   $('#btnJoin').disabled = false
+  $('#btnSolo').disabled = false
   $('#btnDiag').disabled = false
   const bh = $('#bootHint'); if (bh) bh.style.display = 'none'
 
@@ -3743,6 +4014,14 @@ async function boot() {
     const c = ($('#codeInput').value || '').trim().toUpperCase()
     if (c.length < 3) return alert('请输入房间码')
     startRoom(c, false).catch(e => dlog('加入失败 ' + e.message))
+  }
+  $('#btnSolo').onclick = () => { if (!roundActive) startSolo() }
+  $('#btnSoloAgain').onclick = () => { if (!roundActive) startSolo() }
+  $('#btnSoloBack').onclick = () => {
+    localMode = false
+    clearBots()
+    const sp = document.getElementById('panelSolo'); if (sp) sp.style.display = 'none'
+    const pstart = document.getElementById('panelStart'); if (pstart) pstart.style.display = 'flex'
   }
   $('#btnDiag').onclick = () => {
     const d = $('#diag')
@@ -3806,6 +4085,8 @@ window.__game = {
   getFov() { return camera ? camera.fov : 0 },
   get currentMap() { return currentMapId },
   get name() { return myName },
+  get localMode() { return localMode },
+  startSolo, botShoot, get bots() { return [...players.values()].filter(p => p.isBot) },
   get fx() { return { fx: fxList.length, tracers: tracerList.length, holes: holes.length } },
   showDmgDir,
   get vmState() { return { active: Object.keys(vmGuns).filter(k => vmGuns[k].visible), scope: vmScopeOn, sprint: Math.round(vmSprintAmt * 100) / 100 } },
