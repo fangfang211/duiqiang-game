@@ -120,6 +120,23 @@
     padding:10px 14px;min-width:300px;display:none}
   #diag table{width:100%;border-collapse:collapse}
   #diag td{padding:2px 4px}
+  /* 对局结算 */
+  #results{position:fixed;inset:0;z-index:60;display:none;align-items:center;justify-content:center;background:radial-gradient(ellipse at 50% 30%,rgba(24,32,44,.96),rgba(6,8,12,.97));backdrop-filter:blur(4px)}
+  .resBox{width:min(680px,92vw);max-height:88vh;overflow:auto;background:#0d1117;border:1px solid #30363d;border-radius:16px;padding:26px 30px;box-shadow:0 20px 60px rgba(0,0,0,.6);display:flex;flex-direction:column;gap:14px}
+  .resTitle{font-size:30px;font-weight:900;letter-spacing:4px;text-align:center;color:#e6edf3}
+  .resSub{font-size:14px;color:#8b949e;text-align:center;line-height:1.7}
+  .resSub b{color:#ffd166}
+  .resTable{width:100%;border-collapse:collapse;font-size:15px}
+  .resTable th{color:#8b949e;font-weight:400;font-size:12px;padding:8px 6px;border-bottom:1px solid #30363d;text-align:center;letter-spacing:1px}
+  .resTable td{padding:10px 6px;text-align:center;border-bottom:1px solid #21262d}
+  .resTable td:nth-child(2){text-align:left;font-weight:700}
+  .resTable tr.me td{background:rgba(88,166,255,.10)}
+  .resTable .rk1{color:#f0c75e;font-weight:900}
+  .resTable .rk2{color:#c0c8d0;font-weight:800}
+  .resTable .rk3{color:#cd8b5a;font-weight:800}
+  .resTable .meTag{display:inline-block;font-size:11px;color:#58a6ff;border:1px solid #58a6ff;border-radius:4px;padding:0 4px;margin-left:6px;vertical-align:1px}
+  .resTable .hsRate{color:#ffb347;font-weight:700}
+  .resBtns{display:flex;gap:12px;justify-content:center;margin-top:4px}
 </style>
 </head>
 <body>
@@ -211,6 +228,21 @@
   <div id="diag">
     <table><tbody id="diagBody"></tbody></table>
     <div style="margin-top:8px;color:#8b949e" id="diagLog"></div>
+  </div>
+</div>
+
+<div id="results">
+  <div class="resBox">
+    <div class="resTitle">对局结算</div>
+    <div class="resSub" id="resSub"></div>
+    <table class="resTable">
+      <thead><tr><th>名次</th><th>玩家</th><th>击杀</th><th>死亡</th><th>爆头</th><th>爆头率</th></tr></thead>
+      <tbody id="resBody"></tbody>
+    </table>
+    <div class="resBtns">
+      <button id="btnResAgain">再来一局</button>
+      <button id="btnResBack" class="ghost">返回房间</button>
+    </div>
   </div>
 </div>
 
@@ -2977,6 +3009,7 @@ let netSend = {}   // 各种 action
 async function startRoom(code, isCreator) {
   localMode = false
   clearBots()
+  hideResults()
   const sp = document.getElementById('panelSolo'); if (sp) sp.style.display = 'none'
   mapSynced = !!isCreator
   // 先用假 UI 表示"正在连接"，失败要能退回去
@@ -3047,6 +3080,7 @@ async function startRoom(code, isCreator) {
     if (typeof data.yy === 'number') p.targetY = data.yy
     if (typeof data.w === 'string') setRemoteWeapon(p, data.w)
     if (typeof data.n === 'string' && data.n) p.name = sanitizeName(data.n) || shortName(p.userId)
+    if (typeof data.hs === 'number') p.headshots = data.hs
   })
 
   hitAct.onMessage((data, { peerId }) => {
@@ -3094,6 +3128,7 @@ async function startRoom(code, isCreator) {
     const tag = (data.h ? '爆头 · ' : '') + (data.w ? data.w + ' · ' : '')
     if (data.k === selfInfo.userId) {
       me.kills++
+      if (data.h) me.headshots = (me.headshots || 0) + 1
       updateHud(); renderBoard()
       showKillBanner('kill', '击杀 ' + vname, tag + '击杀 +1')
       feed(`你 击杀了 <b>${escHtml(vname)}</b>${data.h ? ' <span class="ok">爆头</span>' : ''}`)
@@ -3159,7 +3194,7 @@ function addRemote(peerId, userId) {
     pos: [mesh.position.x, mesh.position.z],
     // 关键：必须是数组 [x, z]，与 pos 广播的数据格式一致
     targetPos: [mesh.position.x, mesh.position.z],
-    targetYaw: 0, hp: HP_MAX, alive: true, kills: 0, deaths: 0, lastT: now(), rtt: null,
+    targetYaw: 0, hp: HP_MAX, alive: true, kills: 0, deaths: 0, headshots: 0, lastT: now(), rtt: null,
     userId,
     walkPhase: 0, walkAmt: 0, animX: mesh.position.x, animZ: mesh.position.z,
     targetY: 0, shotKick: 0, hitT: 0, weapon: 'AR', landT: 0, wasAir: false,
@@ -3241,7 +3276,7 @@ function addBot(name, x, z) {
   const bot = {
     mesh, hitMeshes, isBot: true,
     pos: [x, z], targetPos: [x, z],
-    targetYaw: 0, targetY: 0, hp: HP_MAX, alive: true, kills: 0, deaths: 0,
+    targetYaw: 0, targetY: 0, hp: HP_MAX, alive: true, kills: 0, deaths: 0, headshots: 0,
     lastT: now(), rtt: null, userId: key, name,
     walkPhase: 0, walkAmt: 0, animX: x, animZ: z,
     shotKick: 0, hitT: 0, weapon: 'AR', landT: 0, wasAir: false, radarUntil: 0,
@@ -3324,6 +3359,7 @@ function botShoot(p) {
   setTimeout(() => $('#hurt').style.opacity = '0', 220)
   if (me.hp <= 0) {
     p.kills++
+    if (isHead) p.headshots = (p.headshots || 0) + 1
     die(p.userId)
     renderBoard()
   }
@@ -3397,6 +3433,7 @@ function updateBots(dt) {
 
 function startSolo() {
   if (room || roundActive) return
+  hideResults()
   localMode = true
   const ps = document.getElementById('panelSolo'); if (ps) ps.style.display = 'none'
   const pstart = document.getElementById('panelStart'); if (pstart) pstart.style.display = 'none'
@@ -3426,7 +3463,7 @@ function netTick() {
       hp: me.hp, a: me.alive,
       k: me.kills, d: me.deaths,      // 击杀/死亡也要同步，否则记分板是假的
       yy: me.pos.y, w: WEAPON.name,   // 高度（跳跃）与当前武器
-      n: myName,                      // 昵称
+      n: myName, hs: me.headshots || 0, // 昵称与爆头击杀数
     }).catch(() => {})
   }
 }
@@ -3494,6 +3531,7 @@ function hitRemote(victimPid, dmg, isHead, dist) {
     if (p.isBot) {
       // 单人模式：击杀本地结算（无网络 died 广播）
       me.kills++
+      if (isHead) me.headshots = (me.headshots || 0) + 1
       updateHud(); renderBoard()
       showKillBanner('kill', '击杀 ' + p.name, (isHead ? '爆头 · ' : '') + (WEAPON.name + ' · ') + '击杀 +1')
       feed(`你 击杀了 <b>${escHtml(p.name)}</b>${isHead ? ' <span class="ok">爆头</span>' : ''}`)
@@ -3611,7 +3649,7 @@ function beginRound(dur) {
   roundActive = true
   running = true
   roundEndsAt = now() + dur
-  me.kills = 0; me.deaths = 0; me.deathSeq = 0; me.hp = HP_MAX; me.alive = true; me.ammo = WEAPON.mag
+  me.kills = 0; me.deaths = 0; me.headshots = 0; me.deathSeq = 0; me.hp = HP_MAX; me.alive = true; me.ammo = WEAPON.mag
   me.lastHit = null
   recoilPending = 0; recoilPendingYaw = 0; recoilShotIdx = 0; lastRecoilT = 0
   const kb = document.getElementById('killBanner'); if (kb) kb.className = ''
@@ -3622,6 +3660,7 @@ function beginRound(dur) {
   startAmbience(currentMapId)
   updateHud(); updateHp(); renderBoard()
   $('#menu').style.display = 'none'
+  hideResults()
   $('#dead').style.display = 'none'
 
   // 开局分散站位：按「自己 + 所有对端」的 userId 排序分配槽位。
@@ -3643,7 +3682,7 @@ function beginRound(dur) {
   pitch = 0
 
   for (const p of players.values()) {
-    p.alive = true; p.hp = HP_MAX
+    p.alive = true; p.hp = HP_MAX; p.headshots = 0
     if (p.isBot) {
       p.kills = 0; p.deaths = 0; p.radarUntil = 0; p.targetY = 0
       if (p.ai) { p.ai.think = 0; p.ai.dest = null; p.ai.fireCd = 1 + Math.random(); p.ai.los = false }
@@ -3661,31 +3700,56 @@ function beginRound(dur) {
   loop()
 }
 
+function hideResults() {
+  const el = document.getElementById('results')
+  if (el) el.style.display = 'none'
+}
+
+function showResults() {
+  const rows = [
+    { name: myName || '你', kills: me.kills, deaths: me.deaths, headshots: me.headshots || 0, isMe: true },
+    ...[...players.values()].map(p => ({
+      name: p.name || shortName(p.userId),
+      kills: p.kills, deaths: p.deaths, headshots: p.headshots || 0, isMe: false,
+    })),
+  ].sort((a, b) => b.kills - a.kills || a.deaths - b.deaths || b.headshots - a.headshots)
+
+  const maxK = rows.length ? rows[0].kills : 0
+  const winners = rows.filter(r => r.kills === maxK && maxK > 0)
+  const winText = maxK <= 0 ? '本局无人击杀' : winners.length > 1
+    ? '并列第一：' + winners.map(r => escHtml(r.name)).join('、')
+    : '本局胜者：' + escHtml(winners[0].name)
+  const mapName = (MAPS[currentMapId] && MAPS[currentMapId].name) || ''
+  $('#resSub').innerHTML = `${mapName} · ${Math.round(ROUND_MS / 1000)} 秒 · ${winText}`
+
+  $('#resBody').innerHTML = rows.map((r, i) => {
+    const rank = i + 1
+    const rate = r.kills > 0 ? Math.round((r.headshots / r.kills) * 100) + '%' : '—'
+    const rkCls = rank <= 3 ? 'rk' + rank : ''
+    return `<tr class="${r.isMe ? 'me' : ''}">
+      <td class="${rkCls}">${rank}</td>
+      <td>${escHtml(r.name)}${r.isMe ? '<span class="meTag">你</span>' : ''}</td>
+      <td><b>${r.kills}</b></td>
+      <td>${r.deaths}</td>
+      <td>${r.headshots}</td>
+      <td class="hsRate">${rate}</td>
+    </tr>`
+  }).join('')
+
+  const back = document.getElementById('btnResBack')
+  if (back) back.textContent = localMode ? '返回菜单' : '返回房间'
+  $('#menu').style.display = 'none'
+  const el = document.getElementById('results')
+  if (el) el.style.display = 'flex'
+}
+
 function endRound() {
   roundActive = false
   running = false
   doUnlock()
   updateLockHint()
-  const board = [...players.values()].sort((a, b) => b.kills - a.kills)
-  const myK = me.kills
-  const rank = board.filter(p => p.kills > myK).length + 1
-  $('#menu').style.display = 'flex'
-  if (localMode) {
-    $('#panelStart').style.display = 'none'
-    $('#panelRoom').style.display = 'none'
-    const sp = document.getElementById('panelSolo')
-    if (sp) sp.style.display = 'flex'
-    const sh = document.getElementById('soloHint')
-    if (sh) sh.innerHTML = `本局结束：你 <b style="color:#58a6ff">${myK}</b> 杀，死亡 <b style="color:#f85149">${me.deaths}</b>，第 ${rank} 名<br>` +
-      board.slice(0, 4).map(p => `${escHtml(p.name || shortName(p.userId))}: ${p.kills} 杀`).join('　')
-  } else {
-    $('#panelStart').style.display = 'none'
-    $('#panelRoom').style.display = 'flex'
-    $('#btnStart').textContent = '再来一局'
-    $('#waitHint').innerHTML = `本局结束：你 <b style="color:#58a6ff">${myK}</b> 杀，打靶 <b style="color:#d29922">${targetHits}</b>，第 ${rank} 名<br>` +
-      board.slice(0, 4).map(p => `${escHtml(p.name || shortName(p.userId))}: ${p.kills} 杀`).join('　')
-  }
-  dlog('本局结束，我 ' + myK + ' 杀')
+  showResults()
+  dlog('本局结束，我 ' + me.kills + ' 杀')
 }
 
 /* ============ 主循环 ============ */
@@ -4055,7 +4119,7 @@ async function boot() {
   me = {
     pos: new THREE.Vector3(0, 0, 0),   // y 是脚底离地高度
     vy: 0, onGround: true, jumpHeld: false,
-    hp: HP_MAX, alive: true, kills: 0, deaths: 0, ammo: WEAPON.mag,
+    hp: HP_MAX, alive: true, kills: 0, deaths: 0, headshots: 0, ammo: WEAPON.mag,
     reloading: false, reloadAt: 0, spray: 0, invulnUntil: 0, deathSeq: 0,
   }
 
@@ -4092,6 +4156,31 @@ async function boot() {
   }
   $('#btnSolo').onclick = () => { if (!roundActive) startSolo() }
   $('#btnSoloAgain').onclick = () => { if (!roundActive) startSolo() }
+  $('#btnResAgain').onclick = () => {
+    hideResults()
+    if (localMode) {
+      if (!roundActive) startSolo()
+    } else {
+      $('#menu').style.display = 'none'
+      beginRound(ROUND_MS)
+      netSend.start?.({ dur: ROUND_MS }).catch(() => {})
+    }
+  }
+  $('#btnResBack').onclick = () => {
+    hideResults()
+    $('#menu').style.display = 'flex'
+    if (localMode) {
+      localMode = false
+      clearBots()
+      const sp = document.getElementById('panelSolo'); if (sp) sp.style.display = 'none'
+      const pr = document.getElementById('panelRoom'); if (pr) pr.style.display = 'none'
+      const ps = document.getElementById('panelStart'); if (ps) ps.style.display = 'flex'
+    } else {
+      $('#panelStart').style.display = 'none'
+      $('#panelRoom').style.display = 'flex'
+      $('#btnStart').textContent = '再来一局'
+    }
+  }
   $('#btnSoloBack').onclick = () => {
     localMode = false
     clearBots()
@@ -4160,6 +4249,7 @@ window.__game = {
   getFov() { return camera ? camera.fov : 0 },
   get currentMap() { return currentMapId },
   get name() { return myName },
+  get headshots() { return me ? (me.headshots || 0) : 0 },
   get localMode() { return localMode },
   startSolo, botShoot, get bots() { return [...players.values()].filter(p => p.isBot) },
   get fx() { return { fx: fxList.length, tracers: tracerList.length, holes: holes.length } },
