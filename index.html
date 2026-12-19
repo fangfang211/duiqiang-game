@@ -49,6 +49,13 @@
   #cross.hit .hdot,#cross.hit .hdot2{background:#fff}
   #cross.kill::before,#cross.kill::after{background:#f85149}
   #cross.kill .hdot,#cross.kill .hdot2{background:#f85149}
+  /* 独立命中标记：开镜隐藏绿色准星后仍能看到命中反馈 */
+  #hitmark{position:absolute;left:50%;top:50%;width:24px;height:24px;margin:-12px 0 0 -12px;pointer-events:none;opacity:0;transition:opacity .05s}
+  #hitmark i{position:absolute;left:50%;top:50%;width:16px;height:2px;margin:-1px 0 0 -8px;background:#fff;border-radius:1px}
+  #hitmark i:nth-child(1){transform:rotate(45deg)}
+  #hitmark i:nth-child(2){transform:rotate(-45deg)}
+  #hitmark.hit{opacity:1}
+  #hitmark.kill i{background:#f85149}
   /* 左下：血/弹药 */
   #vitals{position:absolute;left:18px;bottom:18px;background:rgba(13,17,23,.72);
     border:1px solid #30363d;border-radius:8px;padding:10px 14px;min-width:150px}
@@ -131,6 +138,7 @@
   <div id="compass"><div id="compassStrip"></div><div id="compassNeedle"></div></div>
   <div id="dmgArc"></div>
   <div id="cross"><span class="hdot"></span><span class="hdot2"></span></div>
+  <div id="hitmark"><i></i><i></i></div>
   <div id="vitals">
     <div class="row"><span>生命</span><span id="hpnum">100</span></div>
     <div id="hpbar"><div id="hpfill" style="width:100%"></div></div>
@@ -251,7 +259,8 @@ const WEAPONS = {
     name: 'AR', key: '1',
     fireMs: 110, mag: 30, reloadMs: 1800,
     baseDmg: 34, minDmg: 20, falloffStart: 12, falloffEnd: 50, headMult: 1.8,
-    range: 120, spread: 0.030, adsSpread: 0.0032, adsMoveSpread: 0.0030, moveMult: 1.5,
+    // 散布：静止腰射 0.012（比开镜 0.0032 散约 4 倍）；跑动腰射 0.034
+    range: 120, spread: 0.012, moveSpread: 0.034, adsSpread: 0.0032, adsMoveSpread: 0.0030, moveMult: 2.8,
     // 后坐力：垂直抬升 + 左右摆动图案（AR 先右后左再回摆，连续射击逐渐爬升）
     recoilV: 0.0075, recoilGrow: 0.025, recoilH: 0.006,
     recoilPattern: [0.7, -0.5, -0.9, 0.6, 1.0, -0.7, 0.4, -0.8, 0.5, -0.6],
@@ -261,7 +270,8 @@ const WEAPONS = {
     name: 'SMG', key: '2',
     fireMs: 70, mag: 35, reloadMs: 1400,
     baseDmg: 24, minDmg: 12, falloffStart: 8, falloffEnd: 32, headMult: 1.5,
-    range: 80, spread: 0.038, adsSpread: 0.0060, adsMoveSpread: 0.0035, moveMult: 1.35,
+    // 散布：冲锋枪跑动比 AR 准（0.022 < AR 0.034）；静止腰射 0.014；开镜 0.0055
+    range: 80, spread: 0.014, moveSpread: 0.022, adsSpread: 0.0055, adsMoveSpread: 0.0025, moveMult: 1.6,
     // 后坐力：垂直小、左右摆动大（泼水感）
     recoilV: 0.0055, recoilGrow: 0.015, recoilH: 0.0085,
     recoilPattern: [0.9, -0.8, 0.7, -0.9, 0.6, -1.0, 0.8, -0.7, 0.9, -0.6],
@@ -271,7 +281,8 @@ const WEAPONS = {
     name: 'DMR', key: '3',
     fireMs: 420, mag: 10, reloadMs: 2200,
     baseDmg: 62, minDmg: 48, falloffStart: 25, falloffEnd: 70, headMult: 2.4,
-    range: 160, spread: 0.036, adsSpread: 0, adsMoveSpread: 0.008, moveMult: 1.6,
+    // 散布：狙击腰射静止 0.020、跑动 0.045；开镜站定 0、移动 0.008
+    range: 160, spread: 0.020, moveSpread: 0.045, adsSpread: 0, adsMoveSpread: 0.008, moveMult: 2.2,
     // 后坐力：垂直大、水平很小（狙击感），回正慢
     recoilV: 0.022, recoilGrow: 0, recoilH: 0.004,
     recoilPattern: [0.5, -0.35, 0.45, -0.4],
@@ -483,11 +494,13 @@ function dlog(m) {
 }
 // 命中时准星闪一下（白色 X）
 function hitmarker(isKill) {
-  const el = $('#cross')
-  if (!el) return
-  el.classList.add('hit')
-  if (isKill) el.classList.add('kill')
-  setTimeout(() => { el.classList.remove('hit'); el.classList.remove('kill') }, 220)
+  for (const sel of ['#cross', '#hitmark']) {
+    const el = document.querySelector(sel)
+    if (!el) continue
+    el.classList.add('hit')
+    if (isKill) el.classList.add('kill')
+    setTimeout(() => { el.classList.remove('hit'); el.classList.remove('kill') }, 220)
+  }
 }
 
 let dmgArcTimer = null
@@ -2336,8 +2349,6 @@ function updateViewModel(dt) {
     vmScopeOn = wantScope
     const sc = document.getElementById('scope')
     if (sc) sc.style.display = wantScope ? 'block' : 'none'
-    const cr = document.getElementById('cross')
-    if (cr) cr.style.display = wantScope ? 'none' : ''
     vmGun.visible = !wantScope
   }
   // 开镜过渡进度（抬枪 / 放枪动画）
@@ -2353,15 +2364,15 @@ function updateViewModel(dt) {
   }
   for (const m of vmStockParts) m.visible = adsLerp < 0.5
 
-  // 动态准星：腰射散布越大准星张得越开；开镜时准星变淡（用红点瞄）
+  // 动态准星：腰射散布越大准星张得越开；开镜（红点/狙击镜）时完全隐藏，只用红点/镜内十字瞄准
   const crEl = document.getElementById('cross')
   if (crEl) {
+    crEl.style.display = ads ? 'none' : ''
     const pxPerRad = (innerHeight / 2) / Math.tan(camera.fov * Math.PI / 360)
     const gap = clamp(currentSpread() * pxPerRad * 1.1, 2.5, 48)
     const sz = 2 * (8 + gap)
     crEl.style.width = sz + 'px'; crEl.style.height = sz + 'px'
     crEl.style.margin = (-sz / 2) + 'px 0 0 ' + (-sz / 2) + 'px'
-    crEl.style.opacity = adsLerp > 0.5 ? '0.2' : ''
   }
 
   // 开火后座
@@ -2752,7 +2763,9 @@ function currentSpread() {
     if (movingNow) sp += (w.adsMoveSpread != null ? w.adsMoveSpread : sp * 0.8)
     return sp * (1 + Math.min(spray, 6) * 0.15)
   }
-  const sp = w.spread * (movingNow ? (w.moveMult || 1.5) : 1)
+  const sp = movingNow
+    ? (w.moveSpread != null ? w.moveSpread : w.spread * (w.moveMult || 1.5))
+    : w.spread
   return sp * (1 + Math.min(spray, 6) * 0.5)
 }
 
