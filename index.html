@@ -69,7 +69,8 @@
   #board tr.me td{color:#58a6ff}
   #board .head{color:#8b949e;font-size:11px;border-bottom:1px solid #30363d}
   /* 击杀提示 */
-  #feed{position:absolute;left:18px;top:70px;font-size:13px;line-height:1.7}
+  #feed{position:absolute;left:18px;top:188px;font-size:13px;line-height:1.7}
+  #radar{position:absolute;left:14px;top:14px;width:160px;height:160px;border:1px solid #30363d;border-radius:10px;background:rgba(13,17,23,.55);box-shadow:0 4px 18px rgba(0,0,0,.35)}
   #feed div{background:rgba(13,17,23,.7);border-left:3px solid #3fb950;padding:3px 10px;margin-bottom:4px;
     border-radius:3px;animation:fin .2s}
   @keyframes fin{from{opacity:0;transform:translateX(-8px)}to{opacity:1;transform:none}}
@@ -105,6 +106,7 @@
   .mapbtn.active{border-color:#58a6ff;background:#12233a;box-shadow:0 0 0 1px #58a6ff inset}
   input{background:#0d1117;border:1px solid #30363d;color:#e6edf3;border-radius:7px;
     padding:11px 14px;font-size:16px;letter-spacing:3px;text-align:center;text-transform:uppercase;font-family:inherit}
+  #nameInput{text-transform:none;letter-spacing:1px;font-size:14px;padding:9px 12px;width:100%}
   .roomcode{font:700 34px/1 ui-monospace,Consolas,monospace;letter-spacing:8px;color:#58a6ff;text-align:center}
   .hint{font-size:12px;color:#8b949e;text-align:center}
   #diag{font-size:12px;color:#8b949e;background:#161b22;border:1px solid #30363d;border-radius:8px;
@@ -125,6 +127,7 @@
     <div><b id="deaths">0</b> <span class="scoreline">死亡</span></div>
     <div><b id="thits" style="color:#d29922">0</b> <span class="scoreline">打靶</span></div>
   </div>
+  <canvas id="radar" width="160" height="160"></canvas>
   <div id="compass"><div id="compassStrip"></div><div id="compassNeedle"></div></div>
   <div id="dmgArc"></div>
   <div id="cross"><span class="hdot"></span><span class="hdot2"></span></div>
@@ -176,6 +179,7 @@
     <div class="hint" id="mapDesc"></div>
   </div>
   <div class="card" id="panelStart">
+    <input id="nameInput" placeholder="昵称（可选，最多 8 字）" maxlength="8" autocomplete="off">
     <button id="btnCreate" disabled>载入中…</button>
     <div class="hint" id="bootHint" style="color:#d29922">正在加载引擎（首次约需 2-5 秒，之后有缓存）</div>
     <input id="codeInput" placeholder="房间码" maxlength="6" autocomplete="off">
@@ -271,6 +275,8 @@ const SPAWN_INVULN_MS = 1500    // 出生保护时长
 let renderer, scene, camera, clock
 let MAP_ROOT = null, skyMesh = null, sunSprite = null, hemiLight = null, sunLight = null, envRT = null
 let currentMapId = 'depot'
+let myName = ''
+let radarCtx = null, radarLast = 0
 let mapSynced = false          // 只有知道正确地图的一方（房主或已同步者）才向新加入者宣告地图
 let snowPoints = null
 let room = null, selfInfo = null
@@ -480,6 +486,8 @@ function showDmgDir(px, pz) {
 
 let killBannerTimer = null
 const shortName = id => String(id == null || id === '' ? '?' : id).slice(0, 6)
+const sanitizeName = s => String(s == null ? '' : s).replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 8)
+const escHtml = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 function showKillBanner(kind, main, sub) {
   const el = document.getElementById('killBanner')
   if (!el) return
@@ -2912,6 +2920,10 @@ async function startRoom(code, isCreator) {
   $('#panelStart').style.display = 'none'
   $('#panelRoom').style.display = 'flex'
   selfInfo = await room.getSelf()
+  // 昵称：输入框优先，否则用 userId 前 6 位
+  const nameInput = document.getElementById('nameInput')
+  myName = sanitizeName(nameInput ? nameInput.value : '') || shortName(selfInfo.userId)
+  try { localStorage.setItem('duiqiang_name', myName) } catch (e) {}
   diag('我的 ID', selfInfo.userId.slice(0, 8), 'ok')
   dlog('已进入房间 ' + code)
 
@@ -2929,7 +2941,7 @@ async function startRoom(code, isCreator) {
   shotAct.onMessage((data, ctx) => {
     playRemoteShot(data)
     const p = ctx && ctx.peerId ? players.get(ctx.peerId) : null
-    if (p) remoteShotFx(p)
+    if (p) { remoteShotFx(p); p.radarUntil = now() + 2600 }
   })
 
   mapAct.onMessage((data) => {
@@ -2951,6 +2963,7 @@ async function startRoom(code, isCreator) {
     if (typeof data.d === 'number') p.deaths = data.d
     if (typeof data.yy === 'number') p.targetY = data.yy
     if (typeof data.w === 'string') setRemoteWeapon(p, data.w)
+    if (typeof data.n === 'string' && data.n) p.name = sanitizeName(data.n) || shortName(p.userId)
   })
 
   hitAct.onMessage((data, { peerId }) => {
@@ -2961,7 +2974,7 @@ async function startRoom(code, isCreator) {
         return
       }
       // 我被打中：以对方算出的伤害为准（伤害本身已包含距离衰减）
-      me.lastHit = { by: data.a || peerId, h: !!data.h, w: data.w || '' }
+      me.lastHit = { by: data.a || peerId, byName: sanitizeName(data.an), h: !!data.h, w: data.w || '' }
       me.hp -= data.d
       updateHp()
       // 受击方向指示（优先用攻击者坐标，其次本地玩家表）
@@ -2993,19 +3006,19 @@ async function startRoom(code, isCreator) {
     countedDeaths.add(did)
     // 让本地镜像的受害者立刻显示为死亡（不等 pos 广播）
     for (const p of players.values()) if (p.userId === data.v) { p.alive = false; p.hp = 0 }
-    const vname = shortName(data.v)
-    const kname = shortName(data.k)
+    const vname = sanitizeName(data.vn) || shortName(data.v)
+    const kname = sanitizeName(data.kn) || shortName(data.k)
     const tag = (data.h ? '爆头 · ' : '') + (data.w ? data.w + ' · ' : '')
     if (data.k === selfInfo.userId) {
       me.kills++
       updateHud(); renderBoard()
       showKillBanner('kill', '击杀 ' + vname, tag + '击杀 +1')
-      feed(`你 击杀了 <b>${vname}</b>${data.h ? ' <span class="ok">爆头</span>' : ''}`)
+      feed(`你 击杀了 <b>${escHtml(vname)}</b>${data.h ? ' <span class="ok">爆头</span>' : ''}`)
       sfxKill(); hitmarker(true)
     } else if (data.v === selfInfo.userId) {
       // 自己死了：本地 die() 已给出死亡反馈
     } else {
-      feed(`<span style="color:#8b949e">${kname} 击杀了 ${vname}${data.h ? ' · 爆头' : ''}</span>`)
+      feed(`<span style="color:#8b949e">${escHtml(kname)} 击杀了 ${escHtml(vname)}${data.h ? ' · 爆头' : ''}</span>`)
     }
   })
 
@@ -3067,6 +3080,7 @@ function addRemote(peerId, userId) {
     userId,
     walkPhase: 0, walkAmt: 0, animX: mesh.position.x, animZ: mesh.position.z,
     targetY: 0, shotKick: 0, hitT: 0, weapon: 'AR', landT: 0, wasAir: false,
+    name: shortName(userId), radarUntil: 0,
   })
   updateWaitHint()
 }
@@ -3100,6 +3114,7 @@ function netTick() {
       hp: me.hp, a: me.alive,
       k: me.kills, d: me.deaths,      // 击杀/死亡也要同步，否则记分板是假的
       yy: me.pos.y, w: WEAPON.name,   // 高度（跳跃）与当前武器
+      n: myName,                      // 昵称
     }).catch(() => {})
   }
 }
@@ -3152,9 +3167,10 @@ function hitRemote(victimPid, dmg, isHead, dist) {
   // 本地先扣血（远端会通过 pos 广播回报自己的真实血量来校正）
   p.hp -= dmg
   p.hitT = 1
+  p.radarUntil = now() + 3000
 
   // 通知对方：伤害 + 攻击者 id（受害者死亡时据此把击杀记到攻击者名下）
-  netSend.hit?.({ v: p.userId, d: dmg, h: isHead ? 1 : 0, m: Math.round(d), a: selfInfo.userId, px: me.pos.x, pz: me.pos.z, w: WEAPON.name }).catch(() => {})
+  netSend.hit?.({ v: p.userId, d: dmg, h: isHead ? 1 : 0, m: Math.round(d), a: selfInfo.userId, an: myName, px: me.pos.x, pz: me.pos.z, w: WEAPON.name }).catch(() => {})
 
   const tag = isHead ? '<span class="ok">爆头</span>' : '命中'
   if (p.hp <= 0) {
@@ -3181,11 +3197,11 @@ function die(killerId) {
   me.deaths++
   me.deathSeq = (me.deathSeq || 0) + 1
   const hit = me.lastHit || {}
-  const killerName = shortName(killerId || hit.by)
+  const killerName = hit.byName || shortName(killerId || hit.by)
   const deathBy = (hit.h ? '爆头 · ' : '') + (hit.w ? hit.w : '')
-  // 广播：谁打死了我（计分权威在受害者侧），并带上武器/爆头用于击杀反馈
+  // 广播：谁打死了我（计分权威在受害者侧），并带上武器/爆头/双方昵称用于击杀反馈
   if (selfInfo) {
-    netSend.died?.({ k: killerId || null, v: selfInfo.userId, i: selfInfo.userId + ':' + me.deathSeq, h: hit.h ? 1 : 0, w: hit.w || '' }).catch(() => {})
+    netSend.died?.({ k: killerId || null, v: selfInfo.userId, i: selfInfo.userId + ':' + me.deathSeq, h: hit.h ? 1 : 0, w: hit.w || '', kn: killerName, vn: myName }).catch(() => {})
   }
   me.ammo = WEAPON.mag
   $('#hpfill').style.width = '0%'
@@ -3249,9 +3265,9 @@ function updateHud() {
 function renderBoard() {
   if (!me) return
   const rows = [
-    { name: '你', kills: me.kills, deaths: me.deaths, rtt: netState.rtt, isMe: true },
+    { name: myName ? ('你 ' + myName) : '你', kills: me.kills, deaths: me.deaths, rtt: netState.rtt, isMe: true },
     ...[...players.values()].map(p => ({
-      name: String(p.userId || '').slice(0, 6),
+      name: p.name || shortName(p.userId),
       kills: p.kills, deaths: p.deaths, rtt: p.rtt, isMe: false,
     })),
   ].sort((a, b) => b.kills - a.kills)
@@ -3260,7 +3276,7 @@ function renderBoard() {
     '<tr class="head"><td>玩家</td><td>杀</td><td>死</td><td>延迟</td></tr>' +
     rows.map(r =>
       `<tr class="${r.isMe ? 'me' : ''}">
-        <td>${r.name}</td><td><b>${r.kills}</b></td><td>${r.deaths}</td>
+        <td>${escHtml(r.name)}</td><td><b>${r.kills}</b></td><td>${r.deaths}</td>
         <td>${r.rtt != null ? r.rtt + 'ms' : '—'}</td>
       </tr>`).join('')
 }
@@ -3330,7 +3346,7 @@ function endRound() {
   $('#panelRoom').style.display = 'flex'
   $('#btnStart').textContent = '再来一局'
   $('#waitHint').innerHTML = `本局结束：你 <b style="color:#58a6ff">${myK}</b> 杀，打靶 <b style="color:#d29922">${targetHits}</b>，第 ${rank} 名<br>` +
-    board.slice(0, 4).map(p => `${String(p.userId).slice(0, 6)}: ${p.kills} 杀`).join('　')
+    board.slice(0, 4).map(p => `${escHtml(p.name || shortName(p.userId))}: ${p.kills} 杀`).join('　')
   dlog('本局结束，我 ' + myK + ' 杀')
 }
 
@@ -3401,6 +3417,7 @@ function loop() {
     camera.rotation.z = (Math.random() - .5) * 0.03 * shake
   }
   updateCompass()
+  if (t - radarLast > 90) { radarLast = t; drawRadar() }
 
   // 远端插值 + 人物动画（髋膝摆动、躯干前倾/扭转、跳跃收腿、落地缓冲、开火后坐、中弹抽动、待机呼吸、死亡倒下）
   const tNow = performance.now() * 0.001
@@ -3541,6 +3558,75 @@ function showBlocker(reason) {
     </div>`
 }
 
+/* ============ 战术雷达（左上角） ============ */
+function initRadar() {
+  const c = document.getElementById('radar')
+  if (!c) return
+  radarCtx = c.getContext('2d')
+  // 高分屏更清晰
+  const dpr = Math.min(2, window.devicePixelRatio || 1)
+  if (dpr > 1) { c.width = 160 * dpr; c.height = 160 * dpr; radarCtx.scale(dpr, dpr) }
+}
+
+function drawRadar() {
+  if (!radarCtx || !me) return
+  const ctx = radarCtx, S = 160, R = 78, RANGE = 36
+  const cy = Math.cos(yaw), sy = Math.sin(yaw)
+  const toS = (wx, wz) => {
+    const dx = wx - me.pos.x, dz = wz - me.pos.z
+    return [S / 2 + (dx * cy - dz * sy) / RANGE * R, S / 2 + (dx * sy + dz * cy) / RANGE * R]
+  }
+  ctx.clearRect(0, 0, S, S)
+  ctx.save()
+  ctx.beginPath(); ctx.arc(S / 2, S / 2, R, 0, Math.PI * 2); ctx.clip()
+  ctx.fillStyle = 'rgba(13,17,23,0.6)'; ctx.fillRect(0, 0, S, S)
+  // 距离环
+  ctx.strokeStyle = 'rgba(88,166,255,0.12)'; ctx.lineWidth = 1
+  for (const r of [12, 24, 36]) { ctx.beginPath(); ctx.arc(S / 2, S / 2, r / RANGE * R, 0, Math.PI * 2); ctx.stroke() }
+  // 场地边界
+  const bx = ARENA.w / 2, bz = ARENA.d / 2
+  ctx.strokeStyle = 'rgba(88,166,255,0.45)'; ctx.lineWidth = 1.5
+  ctx.beginPath()
+  const corners = [[-bx, -bz], [bx, -bz], [bx, bz], [-bx, bz]]
+  corners.forEach(([x, z], i) => { const [px, py] = toS(x, z); i ? ctx.lineTo(px, py) : ctx.moveTo(px, py) })
+  ctx.closePath(); ctx.stroke()
+  // 掩体/建筑
+  ctx.fillStyle = 'rgba(160,172,186,0.38)'
+  ctx.strokeStyle = 'rgba(200,210,222,0.28)'; ctx.lineWidth = 1
+  for (const c of colliders) {
+    if (c.w < 0.12 || c.d < 0.12) continue
+    const dx = c.x - me.pos.x, dz = c.z - me.pos.z
+    if (Math.abs(dx) > RANGE + c.w && Math.abs(dz) > RANGE + c.d) continue
+    const pts = [[c.x - c.w / 2, c.z - c.d / 2], [c.x + c.w / 2, c.z - c.d / 2], [c.x + c.w / 2, c.z + c.d / 2], [c.x - c.w / 2, c.z + c.d / 2]]
+    ctx.beginPath()
+    pts.forEach(([x, z], i) => { const [px, py] = toS(x, z); i ? ctx.lineTo(px, py) : ctx.moveTo(px, py) })
+    ctx.closePath(); ctx.fill(); ctx.stroke()
+  }
+  // 练习靶（小黄点）
+  ctx.fillStyle = 'rgba(210,153,34,0.8)'
+  for (const tg of practiceTargets) {
+    if (!tg.alive) continue
+    const [px, py] = toS(tg.mesh.position.x, tg.mesh.position.z)
+    if (Math.hypot(px - S / 2, py - S / 2) < R) { ctx.beginPath(); ctx.arc(px, py, 2, 0, Math.PI * 2); ctx.fill() }
+  }
+  // 敌人：开火/被击中后短暂暴露
+  const tn = now()
+  for (const p of players.values()) {
+    if (!p.alive || !p.radarUntil || tn > p.radarUntil) continue
+    const [px, py] = toS(p.mesh.position.x, p.mesh.position.z)
+    if (Math.hypot(px - S / 2, py - S / 2) > R - 3) continue
+    const fade = clamp((p.radarUntil - tn) / 600, 0.25, 1)
+    ctx.fillStyle = 'rgba(255,70,50,' + fade + ')'
+    ctx.beginPath(); ctx.arc(px, py, 3.6, 0, Math.PI * 2); ctx.fill()
+    ctx.strokeStyle = 'rgba(255,90,70,0.55)'; ctx.lineWidth = 1
+    ctx.beginPath(); ctx.arc(px, py, 6.5, 0, Math.PI * 2); ctx.stroke()
+  }
+  // 自己（中心箭头，朝上）
+  ctx.fillStyle = '#58a6ff'
+  ctx.beginPath(); ctx.moveTo(S / 2, S / 2 - 7); ctx.lineTo(S / 2 - 5, S / 2 + 5); ctx.lineTo(S / 2, S / 2 + 2.5); ctx.lineTo(S / 2 + 5, S / 2 + 5); ctx.closePath(); ctx.fill()
+  ctx.restore()
+}
+
 /* ============ 罗盘 ============ */
 let compassStrip = null
 function initCompass() {
@@ -3630,7 +3716,15 @@ async function boot() {
 
   // 地图选择按钮就绪
   initCompass()
+  initRadar()
   initMapUI()
+  // 昵称回填
+  try {
+    const ni = document.getElementById('nameInput')
+    const saved = localStorage.getItem('duiqiang_name') || ''
+    if (ni && saved) ni.value = saved
+    if (ni) ni.addEventListener('input', () => { try { localStorage.setItem('duiqiang_name', sanitizeName(ni.value)) } catch (e) {} })
+  } catch (e) {}
   updateMapUI()
 
   // 引擎就绪后才允许操作，避免"看得到按钮但点了没反应"
@@ -3711,6 +3805,7 @@ window.__game = {
   get ads() { return ads },
   getFov() { return camera ? camera.fov : 0 },
   get currentMap() { return currentMapId },
+  get name() { return myName },
   get fx() { return { fx: fxList.length, tracers: tracerList.length, holes: holes.length } },
   showDmgDir,
   get vmState() { return { active: Object.keys(vmGuns).filter(k => vmGuns[k].visible), scope: vmScopeOn, sprint: Math.round(vmSprintAmt * 100) / 100 } },
