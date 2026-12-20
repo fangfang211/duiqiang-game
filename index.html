@@ -348,6 +348,8 @@ let lastBoardT = 0
 let stateApplied = false        // 是否已收到房间当前状态（地图/对局）
 let autoStartAt = 0            // 公共房间自动开局时间戳
 let joiningPublic = false
+let roomJoinedAt = 0
+let refreshingRoom = false
 const PUBLIC_ROOM = 'PUBLIC'   // 公共房间 ID：所有点「开始游戏」的人自动进同一个房间
 let snowPoints = null
 let room = null, selfInfo = null
@@ -3487,6 +3489,7 @@ async function startRoom(code) {
   }
 
   showLobbyPanels()
+  roomJoinedAt = now()
   selfInfo = await room.getSelf()
   // 昵称：输入框优先，否则用 userId 前 6 位
   const nameInput = document.getElementById('nameInput')
@@ -3630,6 +3633,12 @@ async function startRoom(code) {
     dlog('有人离开')
     updateLobbyUI()
     updateAutoStart()
+    // 房间里没有其他玩家了：当前局没有对手，直接结束回大厅（保持在线状态刷新，方便别人再加入）
+    if (!localMode && roundActive && room && players.size === 0) {
+      setTimeout(() => {
+        if (roundActive && !localMode && room && players.size === 0) endRound()
+      }, 800)
+    }
   })
   room.onError(err => {
     if (err.code === 'peer-connect-failed') {
@@ -4323,6 +4332,15 @@ function endRound() {
   running = false
   doUnlock()
   updateLockHint()
+  // 公共房间里已经没有对手：不展示只有自己的空结算，直接回大厅等待（并继续刷新在线状态）
+  if (!localMode && room && players.size === 0) {
+    autoStartAt = 0
+    hideResults()
+    showLobbyPanels()
+    updateLobbyUI()
+    dlog('本局结束（无对手），回到公共房间等待')
+    return
+  }
   showResults()
   if (!localMode && room) {
     autoStartAt = (1 + players.size >= 2) ? now() + 8000 : 0
